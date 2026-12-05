@@ -38,7 +38,8 @@ class ManifInterpReducer(RomDimensionalityReducer):
         self.pod = POD()
         self.rom = ROM(self.pod)
         self.rom.nx = bases_list[0].rom.nx
-        iref = 0  # For now
+        assert (0 <= refP < self._p), "The reference basis index is out of range. "
+        iref = refP
         self.reducRef = bases_list[iref]
         stacked_U_log = np.empty(
             (self._p, self.high_dim, self.latent_dim))
