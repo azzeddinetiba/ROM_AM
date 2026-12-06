@@ -74,6 +74,8 @@ class TrackedFluidSurrog:
         self.updatingBasisCpuTime = []
         self.retrainingCpuTime = []
         self.stacked_calib = None
+        # The ``njobs_online`` argument is intentionally ignored: multi-process calibration (loky)
+        # is slower than sequential for these small SVDs (see ``_compute_calibrations``).
         self.njobs_online = 1
         self.alg_square_matrices = alg_square_matrices
         self._m = m
@@ -405,6 +407,8 @@ class TrackedFluidSurrog:
                             self.calibrationQs = list(pool.map(
                                 _core_calibration_computation, self.reducLoadLocals))
                 else:
+                    # ``prefer='threads'`` is ignored because the backend is explicitly 'loky', so
+                    # njobs > 1 spawns processes. Keep njobs=1 (in-process).
                     self.calibrationQs = Parallel(n_jobs=njobs, backend='loky', prefer='threads')(
                         delayed(_core_calibration_computation)(local)
                         for local in self.reducLoadLocals
