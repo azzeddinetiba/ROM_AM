@@ -107,20 +107,24 @@ def worker(backend, threads, m, n, repeats, seed):
 
     X = rng.standard_normal((m, n)).astype(np.float64)
 
-    if backend == "numpy":
-
-        import numpy as np
+    if backend in ("numpy", "scipy"):
 
         from threadpoolctl import (
             threadpool_limits,
             threadpool_info,
         )
 
+        if backend == "scipy":
+            import scipy.linalg
+
+            def svd_fn(a):
+                return scipy.linalg.svd(a, full_matrices=False)
+        else:
+            def svd_fn(a):
+                return np.linalg.svd(a, full_matrices=False)
+
         # Force OpenBLAS to be loaded.
-        np.linalg.svd(
-            np.eye(4, dtype=np.float64),
-            full_matrices=False,
-        )
+        svd_fn(np.eye(4, dtype=np.float64))
 
         # Now inspect the loaded library.
         print("Detected BLAS:", threadpool_info(), file=sys.stderr)
@@ -132,10 +136,7 @@ def worker(backend, threads, m, n, repeats, seed):
         )
 
         def compute():
-            return np.linalg.svd(
-                X,
-                full_matrices=False,
-            )
+            return svd_fn(X)
 
         backend_info = threadpool_info()
 
@@ -324,7 +325,7 @@ def main(args):
     print("Platform:", platform.platform())
     print("Machine:", platform.machine())
     print("CPU count:", os.cpu_count())
-    print("Backends:", "NumPy, JAX")
+    print("Backends:", ", ".join(args.backends))
     print("Threads:", threads_list)
     # print("Sizes:", sizes)
 
@@ -362,7 +363,7 @@ def main(args):
 
         reference = None
 
-        for backend in ("numpy", "jax"):
+        for backend in args.backends:
 
             for threads in threads_list:
 
@@ -489,8 +490,14 @@ if __name__ == "__main__":
     parser.add_argument("--worker", action="store_true")
     parser.add_argument(
         "--backend",
-        choices=["numpy", "jax"],
+        choices=["numpy", "scipy", "jax"],
         default="numpy",
+    )
+    parser.add_argument(
+        "--backends",
+        nargs="+",
+        choices=["numpy", "scipy", "jax"],
+        default=["numpy", "scipy", "jax"],
     )
 
     parser.add_argument("--threads", type=int, nargs="+",
