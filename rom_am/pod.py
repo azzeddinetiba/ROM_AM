@@ -9,24 +9,29 @@ from functools import lru_cache
 import psutil
 from threadpoolctl import ThreadpoolController
 
-os_ = 1
-jax = None
-jnp = None
+try:
+    import jax
+    import jax.numpy as jnp
+except ModuleNotFoundError as exc:
+    if exc.name not in ("jax", "jaxlib"):
+        raise
+    jax = None
+    jnp = None
+else:
+    jax.config.update("jax_platform_name", "cpu")
+    jax.config.update("jax_enable_x64", True)
+
 _svd_lock = Lock()
-if "linux" in sys.platform:
-    try:
-        import jax
-        import jax.numpy as jnp
-    except ModuleNotFoundError as exc:
-        if exc.name not in ("jax", "jaxlib"):
-            raise
-        jax = None
-        jnp = None
-        warnings.warn("JAX is unavailable; using SciPy SVD on Linux.", RuntimeWarning)
-    else:
-        os_ = 0
-        jax.config.update("jax_platform_name", "cpu")
-        jax.config.update("jax_enable_x64", True)
+
+
+def _use_jax():
+    """Whether SVDs run on JAX: ROM_AM_SVD_BACKEND=auto (default), jax or scipy."""
+    backend = os.environ.get("ROM_AM_SVD_BACKEND", "auto").lower()
+    if backend not in ("auto", "jax", "scipy"):
+        raise ValueError("ROM_AM_SVD_BACKEND must be 'auto', 'jax' or 'scipy'")
+    if backend == "jax" and jax is None:
+        raise ImportError("ROM_AM_SVD_BACKEND='jax' requires JAX to be installed")
+    return backend != "scipy" and jax is not None
 
 
 @lru_cache(maxsize=1)
@@ -130,7 +135,7 @@ class POD:
                 rank = min_dim
 
         if alg == "svd":
-            if os_ == 0:
+            if _use_jax():
                 # BLAS limits are process-wide; avoid overlapping POD limit scopes.
                 with _svd_lock, _blas_threadpools().limit(limits=_svd_thread_count(), user_api="blas"):
                     u, s, vh = jnp.linalg.svd(X, False)

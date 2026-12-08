@@ -207,7 +207,7 @@ class TestTrackedFluidSurrogComputeCalibrations:
             expected.append(u @ vh)
         return surrog, np.stack(expected)
 
-    @pytest.mark.skipif(surrogate_module._batched_calibrations is None, reason="Requires Linux JAX")
+    @pytest.mark.skipif(not surrogate_module.pod_module._use_jax(), reason="Requires the JAX backend")
     @pytest.mark.parametrize("algorithm", [None, "svd"])
     def test_batched_svd_matches_pod(self, calibration_case, algorithm):
         surrog, expected = calibration_case
@@ -223,8 +223,7 @@ class TestTrackedFluidSurrogComputeCalibrations:
     @pytest.mark.parametrize("gil_enabled", [True, False, None])
     def test_no_jax_backend_selection(self, calibration_case, monkeypatch, gil_enabled):
         surrog, expected = calibration_case
-        monkeypatch.setattr(surrogate_module, "_batched_calibrations", None)
-        monkeypatch.setattr(surrogate_module.pod_module, "os_", 1)
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
         monkeypatch.setattr(surrogate_module.pod_module, "_physical_core_count", lambda: 2)
         if gil_enabled is None:
             monkeypatch.delattr(sys, "_is_gil_enabled", raising=False)

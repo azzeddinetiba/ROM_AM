@@ -370,7 +370,7 @@ class TrackedFluidSurrog:
     def _compute_calibrations(self, njobs=1, alg=None, already_computed_calibs=None):
         """Calibrate local bases, reusing supplied calibrations when available.
 
-        Linux with JAX defaults to batched JIT SVD; explicit ``alg="snap"``
+        With JAX available (see ``ROM_AM_SVD_BACKEND``), the default is batched JIT SVD; explicit ``alg="snap"``
         retains the snapshot algorithm. Without JAX, GIL-disabled Python uses
         physical-core threads with one BLAS thread per worker; GIL-enabled
         Python retains the loky backend and ``njobs``. Batched JAX shares POD's
@@ -383,7 +383,8 @@ class TrackedFluidSurrog:
                 compute_calibs = True
         if compute_calibs:
             current_basis = self.reducLoad.pod.modes
-            if _batched_calibrations is not None and alg in (None, "svd"):
+            use_jax = pod_module._use_jax()
+            if use_jax and alg in (None, "svd"):
                 with pod_module._svd_lock, pod_module._blas_threadpools().limit(
                         limits=pod_module._svd_thread_count(), user_api="blas"):
                     products = np.stack([
@@ -400,7 +401,7 @@ class TrackedFluidSurrog:
                         current_basis.T @ localReducLoad.pod.modes, thin=False, alg=alg)
                     return u @ vh
 
-                if _batched_calibrations is None and not getattr(sys, "_is_gil_enabled", lambda: True)():
+                if not use_jax and not getattr(sys, "_is_gil_enabled", lambda: True)():
                     # Limit nested BLAS parallelism outside the worker threads.
                     with pod_module._svd_lock, pod_module._blas_threadpools().limit(limits=1, user_api="blas"):
                         with ThreadPoolExecutor(max_workers=pod_module._physical_core_count()) as pool:

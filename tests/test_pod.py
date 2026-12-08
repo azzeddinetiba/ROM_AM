@@ -9,6 +9,8 @@ import pytest
 import rom_am.pod as pod_module
 from rom_am.pod import POD
 
+requires_jax = pytest.mark.skipif(not pod_module._use_jax(), reason="Requires the JAX backend")
+
 
 @pytest.mark.parametrize("alg", ["svd", "snap"])
 def test_pod_decomposition_and_reconstruction(alg):
@@ -33,7 +35,7 @@ def test_pod_rank_truncation(alg):
     np.testing.assert_allclose(model.reconstruct(), np.diag([5., 2., 0.]), atol=1e-12)
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux SVD threading")
+@requires_jax
 @pytest.mark.parametrize(
     "physical,available,expected", [(6, 12, 6), (6, 2, 2), (6, 6, 6)]
 )
@@ -44,7 +46,7 @@ def test_svd_physical_core_default(monkeypatch, physical, available, expected):
     assert pod_module._svd_thread_count() == expected
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux SVD threading")
+@requires_jax
 def test_svd_unknown_physical_cores(monkeypatch):
     monkeypatch.delenv("ROM_AM_SVD_THREADS", raising=False)
     monkeypatch.setattr(pod_module.psutil, "cpu_count", lambda logical: None)
@@ -59,7 +61,7 @@ def test_physical_cores_without_linux_affinity(monkeypatch):
     assert pod_module._physical_core_count() == 4
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux SVD threading")
+@requires_jax
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "invalid", ""])
 def test_svd_invalid_thread_override(monkeypatch, value):
     monkeypatch.setenv("ROM_AM_SVD_THREADS", value)
@@ -67,7 +69,7 @@ def test_svd_invalid_thread_override(monkeypatch, value):
         POD().decompose(np.eye(3))
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux SVD threading")
+@requires_jax
 def test_svd_thread_limits_and_reconstruction(monkeypatch):
     from threadpoolctl import threadpool_info
 
@@ -102,7 +104,7 @@ def test_svd_thread_limits_and_reconstruction(monkeypatch):
     assert threadpool_info() == before
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux SVD threading")
+@requires_jax
 def test_svd_restores_limits_on_failure(monkeypatch):
     from threadpoolctl import threadpool_info
 
@@ -118,20 +120,32 @@ def test_svd_restores_limits_on_failure(monkeypatch):
     assert threadpool_info() == before
 
 
-@pytest.mark.parametrize("algorithm,platform", [("snap", 0), ("svd", 1)])
-def test_other_paths_ignore_linux_thread_override(monkeypatch, algorithm, platform):
+@pytest.mark.parametrize("algorithm,backend", [("snap", "auto"), ("svd", "scipy")])
+def test_other_paths_ignore_thread_override(monkeypatch, algorithm, backend):
     monkeypatch.setenv("ROM_AM_SVD_THREADS", "invalid")
-    monkeypatch.setattr(pod_module, "os_", platform)
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", backend)
     model = POD()
     model.decompose(np.eye(3), alg=algorithm)
     np.testing.assert_allclose(model.reconstruct(), np.eye(3), atol=1e-12)
 
 
-@pytest.mark.skipif("linux" not in sys.platform, reason="Linux optional JAX")
+def test_backend_selection(monkeypatch):
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
+    assert pod_module._use_jax() is False
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", "auto")
+    assert pod_module._use_jax() is (pod_module.jax is not None)
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", "other")
+    with pytest.raises(ValueError, match="ROM_AM_SVD_BACKEND"):
+        pod_module._use_jax()
+    monkeypatch.setattr(pod_module, "jax", None)
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", "jax")
+    with pytest.raises(ImportError):
+        pod_module._use_jax()
+
+
 def test_missing_jax_uses_scipy():
     code = """
 import builtins
-import warnings
 from types import SimpleNamespace
 original_import = builtins.__import__
 def without_jax(name, *args, **kwargs):
@@ -139,11 +153,8 @@ def without_jax(name, *args, **kwargs):
         raise ModuleNotFoundError("No module named 'jax'", name="jax")
     return original_import(name, *args, **kwargs)
 builtins.__import__ = without_jax
-with warnings.catch_warnings(record=True) as caught:
-    warnings.simplefilter("always")
-    import rom_am.pod as pod
-assert pod.jax is None and pod.os_ == 1
-assert any("JAX is unavailable" in str(w.message) for w in caught)
+import rom_am.pod as pod
+assert pod.jax is None and not pod._use_jax()
 model = pod.POD()
 model.decompose(pod.np.eye(3))
 pod.np.testing.assert_allclose(model.reconstruct(), pod.np.eye(3))
