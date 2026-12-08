@@ -1,11 +1,9 @@
 import pytest
-import sys
 import numpy as np
 from rom_am.dmd import DMD
+from rom_am.pod import _use_jax
 
-os_ = 1
-if "linux" in sys.platform:
-    os_ = 0
+os_ = 0 if _use_jax() else 1
 
 
 def func(nx, nt,):
