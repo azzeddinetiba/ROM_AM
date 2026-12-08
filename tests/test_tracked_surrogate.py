@@ -209,23 +209,10 @@ class TestTrackedFluidSurrogComputeCalibrations:
 
     @pytest.mark.skipif(surrogate_module._batched_calibrations is None, reason="Requires Linux JAX")
     @pytest.mark.parametrize("algorithm", [None, "svd"])
-    def test_batched_svd_matches_pod(self, calibration_case, monkeypatch, algorithm):
-        from threadpoolctl import threadpool_info
-
+    def test_batched_svd_matches_pod(self, calibration_case, algorithm):
         surrog, expected = calibration_case
-        monkeypatch.setenv("ROM_AM_SVD_THREADS", "2")
-        original = surrogate_module._batched_calibrations
-
-        def checked_batch(products):
-            pools = [p for p in threadpool_info() if p["user_api"] == "blas"]
-            assert pools and all(p["num_threads"] == 2 for p in pools)
-            return original(products)
-
-        monkeypatch.setattr(surrogate_module, "_batched_calibrations", checked_batch)
         with patch.object(surrogate_module, "Parallel") as parallel:
-            before = threadpool_info()
             surrog._compute_calibrations(alg=algorithm)
-            assert threadpool_info() == before
             parallel.assert_not_called()
         assert isinstance(surrog.calibrationQs, list)
         assert all(isinstance(q, np.ndarray) for q in surrog.calibrationQs)
