@@ -139,3 +139,6 @@ References/*/*.vtk
 .idea/
 *.DS_Store
 .vscode/*
+
+# airspeed velocity (benchmarks)
+.asv/

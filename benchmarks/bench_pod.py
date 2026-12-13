@@ -1,0 +1,86 @@
+"""Timing benchmarks for the SVD-heavy parts of ROM_AM, run with airspeed velocity (asv).
+
+asv runs this suite against older commits too, so only use APIs that already
+exist on ``main`` (``POD.decompose`` and ``TrackedFluidSurrog._compute_calibrations``).
+
+    asv run main^..HEAD          # time every commit of the current branch
+    asv continuous main HEAD     # compare two commits, flag regressions
+"""
+
+import numpy as np
+
+from rom_am.pod import POD
+
+
+def _snapshots(n_rows, n_cols, rank=None, seed=0):
+    """Snapshot-like matrix: fast-decaying spectrum plus a little noise."""
+    rng = np.random.default_rng(seed)
+    if rank is None:
+        rank = min(n_rows, n_cols)
+    left = np.linalg.qr(rng.standard_normal((n_rows, rank)))[0]
+    right = np.linalg.qr(rng.standard_normal((n_cols, rank)))[0]
+    singvals = np.exp(-np.arange(rank) / (rank / 8))
+    noise = 1e-6 * rng.standard_normal((n_rows, n_cols))
+    return (left * singvals) @ right.T + noise
+
+
+class TimePODDecompose:
+    """``POD.decompose`` on tall snapshot matrices (n_dofs x n_snapshots)."""
+
+    params = (
+        [(10_000, 100), (50_000, 500), (5_000, 1_000)],
+        ["svd", "snap"],
+    )
+    param_names = ["shape", "alg"]
+    timeout = 300
+
+    def setup(self, shape, alg):
+        self.X = _snapshots(*shape)
+        # Warm-up call: excludes JAX compilation and BLAS thread start-up from the timings.
+        POD().decompose(self.X, alg=alg)
+
+    def time_decompose(self, shape, alg):
+        POD().decompose(self.X, alg=alg)
+
+
+class TimePODDecomposeTruncated:
+    """``POD.decompose`` with energy-based and optimal (Gavish-Donoho) truncation."""
+
+    params = ([0.999, "opt_trunc"],)
+    param_names = ["truncation"]
+
+    def setup(self, truncation):
+        self.X = _snapshots(20_000, 400)
+        self.kwargs = {"opt_trunc": True} if truncation == "opt_trunc" else {"rank": truncation}
+        POD().decompose(self.X, alg="svd", **self.kwargs)
+
+    def time_decompose(self, truncation):
+        POD().decompose(self.X, alg="svd", **self.kwargs)
+
+
+class TimeTrackedCalibrations:
+    """``TrackedFluidSurrog._compute_calibrations``: one small SVD per local basis."""
+
+    params = ([20, 100], [10, 50])
+    param_names = ["rank", "n_locals"]
+    timeout = 300
+
+    def setup(self, rank, n_locals):
+        from types import SimpleNamespace
+        from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
+
+        n_dofs = 5_000
+        rng = np.random.default_rng(0)
+
+        def basis():
+            return SimpleNamespace(pod=SimpleNamespace(
+                modes=np.linalg.qr(rng.standard_normal((n_dofs, rank)))[0]))
+
+        # Bypass training: the calibration only needs the global and local bases.
+        self.surrog = TrackedFluidSurrog.__new__(TrackedFluidSurrog)
+        self.surrog.reducLoad = basis()
+        self.surrog.reducLoadLocals = [basis() for _ in range(n_locals)]
+        self.surrog._compute_calibrations(njobs=1, alg=None)
+
+    def time_compute_calibrations(self, rank, n_locals):
+        self.surrog._compute_calibrations(njobs=1, alg=None)
