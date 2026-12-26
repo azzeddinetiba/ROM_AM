@@ -13,6 +13,7 @@ from helpers import _make_synthetic_data
 
 from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
 import rom_am.tracked_fluid_surrogate as surrogate_module
+import rom_am.pod as pod_module
 
 # ── shared fixture ────────────────────────────────────────────────────────────
 
@@ -64,6 +65,11 @@ class TestTrackedFluidSurrogInit:
         assert s._predictedBasis is False
         assert s.omega0 == 0.5
         assert len(s.trainIn) == 0
+
+    def test_njobs_online_warns_above_one(self):
+        with pytest.warns(RuntimeWarning, match="njobs_online=2"):
+            s = TrackedFluidSurrog(njobs_online=2)
+        assert s.njobs_online == 2
 
     def test_custom_params(self):
         s = TrackedFluidSurrog(maxLen=100, reTrainThres=10, updateBasis=True, m=3)
@@ -207,12 +213,11 @@ class TestTrackedFluidSurrogComputeCalibrations:
             expected.append(u @ vh)
         return surrog, np.stack(expected)
 
-    @pytest.mark.skipif(not surrogate_module.pod_module._use_jax(), reason="Requires the JAX backend")
-    @pytest.mark.parametrize("algorithm", [None, "svd"])
-    def test_batched_svd_matches_pod(self, calibration_case, algorithm):
+    @pytest.mark.skipif(not surrogate_module._parallel._use_jax(), reason="Requires the JAX backend")
+    def test_batched_svd_matches_pod(self, calibration_case):
         surrog, expected = calibration_case
-        with patch.object(surrogate_module, "Parallel") as parallel:
-            surrog._compute_calibrations(alg=algorithm)
+        with patch.object(surrogate_module._parallel, "Parallel") as parallel:
+            surrog._compute_calibrations(alg="svd")
             parallel.assert_not_called()
         assert isinstance(surrog.calibrationQs, list)
         assert all(isinstance(q, np.ndarray) for q in surrog.calibrationQs)
@@ -224,26 +229,61 @@ class TestTrackedFluidSurrogComputeCalibrations:
     def test_no_jax_backend_selection(self, calibration_case, monkeypatch, gil_enabled):
         surrog, expected = calibration_case
         monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
-        monkeypatch.setattr(surrogate_module.pod_module, "_physical_core_count", lambda: 2)
+        monkeypatch.setattr(surrogate_module._parallel, "_compute_core_count", lambda: 2)
         if gil_enabled is None:
             monkeypatch.delattr(sys, "_is_gil_enabled", raising=False)
         else:
             monkeypatch.setattr(sys, "_is_gil_enabled", lambda: gil_enabled, raising=False)
-        with patch.object(surrogate_module, "Parallel", wraps=surrogate_module.Parallel) as parallel, \
-             patch.object(surrogate_module, "ThreadPoolExecutor",
-                          wraps=surrogate_module.ThreadPoolExecutor) as executor:
+        with patch.object(surrogate_module._parallel, "Parallel", wraps=surrogate_module._parallel.Parallel) as parallel, \
+             patch.object(surrogate_module._parallel, "ThreadPoolExecutor",
+                          wraps=surrogate_module._parallel.ThreadPoolExecutor) as executor:
             surrog._compute_calibrations(njobs=1, alg="svd")
         if gil_enabled is False:
-            executor.assert_called_once_with(max_workers=2)
+            executor.assert_called_once_with(
+                max_workers=2, initializer=surrogate_module._parallel._inherit_blas_thread_limit)
             parallel.assert_not_called()
         else:
-            parallel.assert_called_once_with(n_jobs=1, backend="loky", prefer="threads")
+            parallel.assert_not_called()  # njobs=1: plain loop
             executor.assert_not_called()
+        assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
+
+    def test_loky_workers(self, calibration_case, monkeypatch):
+        surrog, expected = calibration_case
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")  # not the batched JAX route
+        monkeypatch.setattr(sys, "_is_gil_enabled", lambda: True, raising=False)
+        with patch.object(surrogate_module._parallel, "Parallel", wraps=surrogate_module._parallel.Parallel) as parallel:
+            surrog._compute_calibrations(njobs=2, alg="svd")
+        parallel.assert_called_once_with(n_jobs=2, backend="loky")
+        assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
+
+    @pytest.mark.skipif(not any(p["user_api"] == "blas" for p in __import__("threadpoolctl").threadpool_info()),
+                        reason="threadpoolctl cannot limit this BLAS (e.g. Apple Accelerate)")
+    @pytest.mark.parametrize("gil_enabled", [True, False])
+    def test_no_jax_calibration_thread_limits(self, calibration_case, monkeypatch, gil_enabled):
+        # Free-threaded workers run their SVDs with one BLAS thread each; the GIL path uses
+        # ``ROM_AM_SVD_THREADS``. Both share one limit scope, so per-SVD scopes don't deadlock.
+        from threadpoolctl import threadpool_info
+        surrog, expected = calibration_case
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
+        monkeypatch.setenv("ROM_AM_SVD_THREADS", "2")
+        monkeypatch.setattr(sys, "_is_gil_enabled", lambda: gil_enabled, raising=False)
+        svd = pod_module.sp.svd
+        seen = []
+
+        def recording_svd(*args, **kwargs):
+            seen.append({p["num_threads"] for p in threadpool_info() if p["user_api"] == "blas"})
+            return svd(*args, **kwargs)
+
+        monkeypatch.setattr(pod_module.sp, "svd", recording_svd)
+        before = threadpool_info()
+        surrog._compute_calibrations(njobs=1, alg="svd")
+        assert seen == [{2 if gil_enabled else 1}] * len(surrog.reducLoadLocals)
+        assert threadpool_info() == before
         assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
 
     def test_explicit_snapshot_bypasses_batch(self, calibration_case):
         surrog, _ = calibration_case
-        with patch.object(surrogate_module, "_batched_calibrations") as batch:
+        with patch.object(surrogate_module._parallel, "_batched_svd_calibrations") as batch:
             surrog._compute_calibrations(alg="snap")
             batch.assert_not_called()
         expected = []
@@ -255,9 +295,9 @@ class TestTrackedFluidSurrogComputeCalibrations:
     def test_precomputed_calibrations_bypass_backends(self, calibration_case):
         surrog, expected = calibration_case
         precomputed = list(expected)
-        with patch.object(surrogate_module, "_batched_calibrations") as batch, \
-             patch.object(surrogate_module, "Parallel") as parallel, \
-             patch.object(surrogate_module, "ThreadPoolExecutor") as executor:
+        with patch.object(surrogate_module._parallel, "_batched_svd_calibrations") as batch, \
+             patch.object(surrogate_module._parallel, "Parallel") as parallel, \
+             patch.object(surrogate_module._parallel, "ThreadPoolExecutor") as executor:
             surrog._compute_calibrations(already_computed_calibs=precomputed)
             batch.assert_not_called()
             parallel.assert_not_called()

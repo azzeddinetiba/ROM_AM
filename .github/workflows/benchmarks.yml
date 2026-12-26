@@ -32,18 +32,18 @@ jobs:
         git fetch origin main
         asv machine --yes
         set +e
-        asv continuous --factor 1.2 --split --show-stderr origin/main HEAD 2>&1 | tee asv_continuous.log
+        asv continuous --factor 1.15 --split --show-stderr origin/main HEAD 2>&1 | tee asv_continuous.log
         status=${PIPESTATUS[0]}
         set -e
         {
           echo "## Benchmarks: PR vs main"
           echo
-          echo "Ratio = PR time / main time. Changes under 20% are treated as noise."
+          echo "Ratio = PR time / main time. Changes under 15% are treated as noise."
           echo
           echo '```'
-          asv compare --split --factor 1.2 origin/main HEAD
+          asv compare --split --factor 1.15 origin/main HEAD
           echo '```'
         } >> "$GITHUB_STEP_SUMMARY"
         if [ "$status" -ne 0 ]; then
-          echo "::warning title=Performance regression::Some benchmarks are more than 20% slower than on main. See the job summary."
+          echo "::warning title=Performance regression::Some benchmarks are more than 15% slower than on main. See the job summary."
         fi

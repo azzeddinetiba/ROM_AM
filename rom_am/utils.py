@@ -1,8 +1,10 @@
 from scipy.linalg import logm, expm
 import numpy as np
 from rom_am.pod import POD
+from rom_am import _parallel
 from scipy.optimize import nnls
-from joblib import Parallel, delayed
+from functools import partial
+
 
 def log_A(A, At, exp = False):
     if exp:
@@ -53,14 +55,32 @@ def dist(U, V, alg=None, compute_calibration=False):
 
 
 def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=False):
+    """Grassmann distances from ``measureBase`` to each basis, and optionally the calibrations.
 
-    dists_and_calibs = Parallel(n_jobs=njobs, backend='loky', prefer='threads')(
-        delayed(dist)(base, measureBase, alg, compute_calibration) for base in bases_list
-    )
-    dists, calibs = zip(*dists_and_calibs)
-    dists = np.array(list(dists))
+    ``alg`` as in ``_determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available,
+    all the products go through one batched JIT SVD; otherwise ``dist`` is mapped over the
+    bases with ``_map_small_decompositions`` (``njobs`` applies there).
+    """
+    alg = _determine_pod_alg_square_matrices(alg, measureBase.shape[1])
+
+    # ------ [Distances and calibrations] : JAX with JIT --------
+    if _parallel._use_batched_svd(alg, bases_list):
+        with _parallel._blas_thread_limit():
+            products = np.stack([measureBase.T @ base for base in bases_list])
+            sigs, calibs = (np.asarray(a) for a in _parallel._batched_svd_calibrations(products))
+        dists = np.array([np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)) for sig in sigs])
+        calibs = list(calibs) if compute_calibration else [None] * len(bases_list)
+
+    # ------ [Distances and calibrations] : free-threading or multiprocessing --------
+    else:
+        dists_and_calibs = _parallel._map_small_decompositions(
+            partial(dist, V=measureBase, alg=alg, compute_calibration=compute_calibration),
+            bases_list, njobs)
+        dists, calibs = zip(*dists_and_calibs)
+        dists = np.array(list(dists))
+        calibs = list(calibs)
     id_ = np.argmin(dists)
-    return id_, dists[id_], dists, list(calibs)
+    return id_, dists[id_], dists, calibs
 
 def rank1_update(basis:np.ndarray, new_vectors: np.ndarray, stepsize = None):
     """Updating the basis matrix using GROUSE 1 rank update
@@ -171,11 +191,11 @@ def cnvx_nnls(z, Z, ksi=1e5, mu=None):
     return w
 
 def _determine_pod_alg_square_matrices(alg, size_):
+    """Algorithm for the small square products of bases (angles, calibrations).
+
+    """
     if alg is None:
-        if size_ < 400:
-            alg = "snap"
-        else:
-            alg = "svd"
+        alg = "snap"
     else:
         assert (alg == "svd" or alg == "snap"), "The algorithm chosen must be `snap` or `svd`"
     return alg

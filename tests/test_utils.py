@@ -185,6 +185,21 @@ class TestMinDistBase:
         _, _, _, calibs = minDistBase(bases, measure, compute_calibration=True)
         assert len(calibs) == 4
 
+    @pytest.mark.parametrize("alg", [None, "svd"])
+    def test_batched_svd_matches_loop(self, monkeypatch, alg):
+        # alg="svd" with JAX takes the batched route; the SciPy backend takes the per-basis loop.
+        import rom_am._parallel as parallel_module
+        if parallel_module._batched_svd_calibrations is None:
+            pytest.skip("Requires JAX")
+        bases = [_random_orthonormal(20, 3, seed=i) for i in range(4)]
+        measure = _random_orthonormal(20, 3, seed=99)
+        batched = minDistBase(bases, measure, alg="svd", compute_calibration=True)
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
+        looped = minDistBase(bases, measure, alg=alg, compute_calibration=True)
+        assert batched[0] == looped[0]
+        assert_allclose(batched[2], looped[2], atol=1e-8)
+        assert_allclose(np.stack(batched[3]), np.stack(looped[3]), atol=1e-8)
+
 
 class TestRank1Update:
 
@@ -247,9 +262,9 @@ class TestDeterminePodAlg:
         alg = _determine_pod_alg_square_matrices(None, 100)
         assert alg == "snap"
 
-    def test_large_size_returns_svd(self):
+    def test_large_size_returns_snap(self):
         alg = _determine_pod_alg_square_matrices(None, 500)
-        assert alg == "svd"
+        assert alg == "snap"
 
     def test_explicit_alg_passed_through(self):
         assert _determine_pod_alg_square_matrices("svd",  10) == "svd"

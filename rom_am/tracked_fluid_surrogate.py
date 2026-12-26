@@ -13,24 +13,13 @@ import copy
 from scipy.spatial import KDTree
 from sklearn.preprocessing import MinMaxScaler
 from rom_am.pod import POD
-from rom_am import pod as pod_module
+from rom_am import _parallel
 from rom_am.utils import rank1_update, _determine_pod_alg_square_matrices, angles
 from rom_am.rpod import _compute_past
 import time
-from joblib import Parallel, delayed
 from importlib.metadata import version
 import os
-import sys
-from concurrent.futures import ThreadPoolExecutor
-
-
-if pod_module.jax is not None:
-    @pod_module.jax.jit
-    def _batched_calibrations(products):
-        u, s, vh = pod_module.jnp.linalg.svd(products, full_matrices=False)
-        return (u * (s > 1e-10)[..., None, :]) @ vh
-else:
-    _batched_calibrations = None
+import warnings
 
 
 class TrackedFluidSurrog:
@@ -74,9 +63,13 @@ class TrackedFluidSurrog:
         self.updatingBasisCpuTime = []
         self.retrainingCpuTime = []
         self.stacked_calib = None
-        # The ``njobs_online`` argument is intentionally ignored: multi-process calibration (loky)
-        # is slower than sequential for these small SVDs (see ``_compute_calibrations``).
-        self.njobs_online = 1
+        self.njobs_online = njobs_online
+        if njobs_online != 1:
+            warnings.warn(
+                f"njobs_online={njobs_online}: the distances and calibrations will run in "
+                "multiple processes (joblib loky). This might be slower than "
+                "njobs_online=1 for small/moderate ranks (~100). "
+                "On free-threaded Python, njobs_online is ignored.", RuntimeWarning, stacklevel=2)
         self.alg_square_matrices = alg_square_matrices
         self._m = m
         self.automatic_weight = automatic_weight
@@ -319,7 +312,8 @@ class TrackedFluidSurrog:
         self._omega_terms = (1-self.omega0, self.omega0)
 
         calibs = self.reducLoad.predictNewModes(
-            None, self.reducLoadLocals, self.cloneBasis.copy(), njobs=self.njobs_online, compute_calibration=True)
+            None, self.reducLoadLocals, self.cloneBasis.copy(), njobs=self.njobs_online,
+            alg=self.alg_square_matrices, compute_calibration=True)
 
         self.regressor.append(copy.deepcopy(self.new_regressor))
         self.new_regressor = None
@@ -370,11 +364,10 @@ class TrackedFluidSurrog:
     def _compute_calibrations(self, njobs=1, alg=None, already_computed_calibs=None):
         """Calibrate local bases, reusing supplied calibrations when available.
 
-        With JAX available (see ``ROM_AM_SVD_BACKEND``), the default is batched JIT SVD; explicit ``alg="snap"``
-        retains the snapshot algorithm. Without JAX, GIL-disabled Python uses
-        physical-core threads with one BLAS thread per worker; GIL-enabled
-        Python retains the loky backend and ``njobs``. Batched JAX shares POD's
-        temporary, process-wide BLAS limits and waits before restoring them.
+        ``alg=None`` means the snapshot algorithm (see ``_determine_pod_alg_square_matrices``);
+        with ``alg="svd"`` and JAX available (see ``ROM_AM_SVD_BACKEND``), one batched JIT SVD is used.
+        Otherwise see ``_parallel._map_small_decompositions``. Every path shares POD's temporary,
+        process-wide BLAS limits (``ROM_AM_SVD_THREADS``).
         """
         compute_calibs = True
         if already_computed_calibs is not None:
@@ -383,37 +376,25 @@ class TrackedFluidSurrog:
                 compute_calibs = True
         if compute_calibs:
             current_basis = self.reducLoad.pod.modes
-            use_jax = pod_module._use_jax()
-            if use_jax and alg in (None, "svd"):
-                with pod_module._svd_lock, pod_module._blas_threadpools().limit(
-                        limits=pod_module._svd_thread_count(), user_api="blas"):
-                    products = np.stack([
-                        current_basis.T @ local.pod.modes for local in self.reducLoadLocals
-                    ])
-                    calibrations = np.array(_batched_calibrations(products))
-                self.calibrationQs = list(calibrations)
-            else:
-                alg = _determine_pod_alg_square_matrices(alg=alg, size_=current_basis.shape[1])
+            alg = _determine_pod_alg_square_matrices(alg=alg, size_=current_basis.shape[1])
+            local_modes = [local.pod.modes for local in self.reducLoadLocals]
 
+            # ------ [Calibrations] : JAX with JIT --------
+            if _parallel._use_batched_svd(alg, local_modes):
+                with _parallel._blas_thread_limit():
+                    products = np.stack([current_basis.T @ modes for modes in local_modes])
+                    _, calibrations = _parallel._batched_svd_calibrations(products, drop_null=True)
+                self.calibrationQs = list(np.asarray(calibrations))
+            else:
                 def _core_calibration_computation(localReducLoad):
                     prod = POD()
                     u, _, vh = prod.decompose(
                         current_basis.T @ localReducLoad.pod.modes, thin=False, alg=alg)
                     return u @ vh
 
-                if not use_jax and not getattr(sys, "_is_gil_enabled", lambda: True)():
-                    # Limit nested BLAS parallelism outside the worker threads.
-                    with pod_module._svd_lock, pod_module._blas_threadpools().limit(limits=1, user_api="blas"):
-                        with ThreadPoolExecutor(max_workers=pod_module._physical_core_count()) as pool:
-                            self.calibrationQs = list(pool.map(
-                                _core_calibration_computation, self.reducLoadLocals))
-                else:
-                    # ``prefer='threads'`` is ignored because the backend is explicitly 'loky', so
-                    # njobs > 1 spawns processes. Keep njobs=1 (in-process).
-                    self.calibrationQs = Parallel(n_jobs=njobs, backend='loky', prefer='threads')(
-                        delayed(_core_calibration_computation)(local)
-                        for local in self.reducLoadLocals
-                    )
+                # ------ [Calibrations] : free-threading or multiprocessing --------
+                self.calibrationQs = _parallel._map_small_decompositions(
+                    _core_calibration_computation, self.reducLoadLocals, njobs)
         else:
             self.calibrationQs=already_computed_calibs
         self.stacked_calib = np.stack(self.calibrationQs)
@@ -467,7 +448,8 @@ class TrackedFluidSurrog:
     def initialize_predictions(self, params=None, njobs=1, alg=None):
 
         if not self._predictedBasis:
-            calibs = self.reducLoad.predictNewModes(params, self.reducLoadLocals, njobs=njobs, compute_calibration=True)
+            calibs = self.reducLoad.predictNewModes(params, self.reducLoadLocals, njobs=njobs, alg=alg,
+                                                    compute_calibration=True)
             if self.updateBasis:
                 self.cloneBasis = self.reducLoad.pod.modes.copy()
                 # self.L = (self.cloneBasis.T @ prevLoad) @ (self.cloneBasis.T @ prevLoad).T

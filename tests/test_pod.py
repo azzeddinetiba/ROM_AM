@@ -7,9 +7,21 @@ import numpy as np
 import pytest
 
 import rom_am.pod as pod_module
+import rom_am._parallel as parallel_module
 from rom_am.pod import POD
 
-requires_jax = pytest.mark.skipif(not pod_module._use_jax(), reason="Requires the JAX backend")
+requires_jax = pytest.mark.skipif(not parallel_module._use_jax(), reason="Requires the JAX backend")
+
+
+def _controllable_blas():
+    """Whether threadpoolctl can limit a BLAS here (not with Apple Accelerate, e.g. macOS pip wheels)."""
+    from threadpoolctl import threadpool_info
+    pod_module.sp.svd(np.eye(2))  # make sure SciPy's BLAS is loaded
+    return any(p["user_api"] == "blas" for p in threadpool_info())
+
+
+requires_blas_control = pytest.mark.skipif(
+    not _controllable_blas(), reason="threadpoolctl cannot limit this BLAS (e.g. Apple Accelerate)")
 
 
 @pytest.mark.parametrize("alg", ["svd", "snap"])
@@ -35,56 +47,90 @@ def test_pod_rank_truncation(alg):
     np.testing.assert_allclose(model.reconstruct(), np.diag([5., 2., 0.]), atol=1e-12)
 
 
-@requires_jax
 @pytest.mark.parametrize(
     "physical,available,expected", [(6, 12, 6), (6, 2, 2), (6, 6, 6)]
 )
 def test_svd_physical_core_default(monkeypatch, physical, available, expected):
+    monkeypatch.setattr(parallel_module, "_performance_core_count", lambda: None)
     monkeypatch.delenv("ROM_AM_SVD_THREADS", raising=False)
-    monkeypatch.setattr(pod_module.psutil, "cpu_count", lambda logical: physical)
-    monkeypatch.setattr(pod_module.os, "sched_getaffinity", lambda pid: set(range(available)))
-    assert pod_module._svd_thread_count() == expected
+    monkeypatch.setattr(parallel_module.psutil, "cpu_count", lambda logical: physical)
+    monkeypatch.setattr(parallel_module.os, "sched_getaffinity", lambda pid: set(range(available)),
+                        raising=False)
+    assert parallel_module._svd_thread_count() == expected
 
 
-@requires_jax
 def test_svd_unknown_physical_cores(monkeypatch):
+    monkeypatch.setattr(parallel_module, "_performance_core_count", lambda: None)
     monkeypatch.delenv("ROM_AM_SVD_THREADS", raising=False)
-    monkeypatch.setattr(pod_module.psutil, "cpu_count", lambda logical: None)
+    monkeypatch.setattr(parallel_module.psutil, "cpu_count", lambda logical: None)
     with pytest.warns(RuntimeWarning, match="Could not detect physical CPU cores"):
-        assert pod_module._svd_thread_count() == 1
+        assert parallel_module._svd_thread_count() == 1
+
+
+def test_performance_cores_preferred(monkeypatch):
+    # E.g. Apple M1: 8 physical cores, 4 of them performance cores.
+    monkeypatch.setattr(parallel_module, "_performance_core_count", lambda: 4)
+    monkeypatch.setattr(parallel_module.psutil, "cpu_count", lambda logical: 8)
+    monkeypatch.setattr(parallel_module.os, "sched_getaffinity", lambda pid: set(range(8)), raising=False)
+    monkeypatch.setattr(parallel_module.os, "cpu_count", lambda: 8)
+    assert parallel_module._compute_core_count() == 4
+    assert parallel_module._linux_cpu_list("0-3,8,10-11\n") == [0, 1, 2, 3, 8, 10, 11]
 
 
 def test_physical_cores_without_linux_affinity(monkeypatch):
-    monkeypatch.delattr(pod_module.os, "sched_getaffinity", raising=False)
-    monkeypatch.setattr(pod_module.psutil, "cpu_count", lambda logical: 6)
-    monkeypatch.setattr(pod_module.os, "cpu_count", lambda: 4)
-    assert pod_module._physical_core_count() == 4
+    monkeypatch.setattr(parallel_module, "_performance_core_count", lambda: None)
+    monkeypatch.delattr(parallel_module.os, "sched_getaffinity", raising=False)
+    monkeypatch.setattr(parallel_module.psutil, "cpu_count", lambda logical: 6)
+    monkeypatch.setattr(parallel_module.os, "cpu_count", lambda: 4)
+    assert parallel_module._compute_core_count() == 4
 
 
-@requires_jax
+def _backends():
+    """SVD backends available here: SciPy always, JAX when installed."""
+    return ["scipy"] + (["jax"] if pod_module.jax is not None else [])
+
+
+def _patch_svd(monkeypatch, backend, replacement):
+    """Swap the SVD that POD calls for ``backend``; return the original."""
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", backend)
+    owner = pod_module.jnp.linalg if backend == "jax" else pod_module.sp
+    original = owner.svd
+    monkeypatch.setattr(owner, "svd", replacement(original))
+    return original
+
+
+def _blas_threads():
+    from threadpoolctl import threadpool_info
+    pools = [p for p in threadpool_info() if p["user_api"] == "blas"]
+    assert pools
+    return {p["num_threads"] for p in pools}
+
+
+@pytest.mark.parametrize("backend", _backends())
 @pytest.mark.parametrize("value", ["0", "-1", "1.5", "invalid", ""])
-def test_svd_invalid_thread_override(monkeypatch, value):
+def test_svd_invalid_thread_override(monkeypatch, backend, value):
+    monkeypatch.setenv("ROM_AM_SVD_BACKEND", backend)
     monkeypatch.setenv("ROM_AM_SVD_THREADS", value)
     with pytest.raises(ValueError, match="ROM_AM_SVD_THREADS must be a positive integer"):
         POD().decompose(np.eye(3))
 
 
-@requires_jax
-def test_svd_thread_limits_and_reconstruction(monkeypatch):
+@requires_blas_control
+@pytest.mark.parametrize("backend", _backends())
+def test_svd_thread_limits_and_reconstruction(monkeypatch, backend):
     from threadpoolctl import threadpool_info
 
     monkeypatch.setenv("ROM_AM_SVD_THREADS", "2")
-    svd = pod_module.jnp.linalg.svd
     observed = []
 
-    def checked_svd(*args, **kwargs):
-        pools = [p for p in threadpool_info() if p["user_api"] == "blas"]
-        assert pools
-        assert all(p["num_threads"] == 2 for p in pools)
-        observed.append(True)
-        return svd(*args, **kwargs)
+    def checked(svd):
+        def checked_svd(*args, **kwargs):
+            assert _blas_threads() == {2}
+            observed.append(True)
+            return svd(*args, **kwargs)
+        return checked_svd
 
-    monkeypatch.setattr(pod_module.jnp.linalg, "svd", checked_svd)
+    _patch_svd(monkeypatch, backend, checked)
     before = threadpool_info()
     data = np.random.default_rng(42).standard_normal((30, 8))
     barrier = Barrier(2)
@@ -104,43 +150,67 @@ def test_svd_thread_limits_and_reconstruction(monkeypatch):
     assert threadpool_info() == before
 
 
-@requires_jax
-def test_svd_restores_limits_on_failure(monkeypatch):
+@pytest.mark.parametrize("backend", _backends())
+def test_svd_restores_limits_on_failure(monkeypatch, backend):
     from threadpoolctl import threadpool_info
 
     monkeypatch.setenv("ROM_AM_SVD_THREADS", "2")
 
-    def failing_svd(*args, **kwargs):
-        raise RuntimeError("SVD failed")
+    def failing(svd):
+        def failing_svd(*args, **kwargs):
+            raise RuntimeError("SVD failed")
+        return failing_svd
 
-    monkeypatch.setattr(pod_module.jnp.linalg, "svd", failing_svd)
+    _patch_svd(monkeypatch, backend, failing)
     before = threadpool_info()
     with pytest.raises(RuntimeError, match="SVD failed"):
         POD().decompose(np.eye(3))
     assert threadpool_info() == before
+    assert not getattr(parallel_module._svd_state, "inside_limit", False)
 
 
-@pytest.mark.parametrize("algorithm,backend", [("snap", "auto"), ("svd", "scipy")])
-def test_other_paths_ignore_thread_override(monkeypatch, algorithm, backend):
+@requires_blas_control
+@pytest.mark.parametrize("backend", _backends())
+def test_nested_limits_reuse_outer_scope(monkeypatch, backend):
+    # POD inside an outer limit scope, in the same thread or in a pool worker started with
+    # ``_inherit_blas_thread_limit``, runs under the outer limit instead of deadlocking on the lock.
+    monkeypatch.setenv("ROM_AM_SVD_THREADS", "2")
+    seen = []
+
+    def recording(svd):
+        def recording_svd(*args, **kwargs):
+            seen.append(_blas_threads())
+            return svd(*args, **kwargs)
+        return recording_svd
+
+    _patch_svd(monkeypatch, backend, recording)
+    data = np.random.default_rng(0).standard_normal((20, 5))
+    with parallel_module._blas_thread_limit(1):
+        POD().decompose(data)
+        with ThreadPoolExecutor(max_workers=2,
+                                initializer=parallel_module._inherit_blas_thread_limit) as pool:
+            list(pool.map(lambda _: POD().decompose(data), range(4)))
+    assert seen == [{1}] * 5
+
+
+def test_snapshot_uses_thread_override(monkeypatch):
     monkeypatch.setenv("ROM_AM_SVD_THREADS", "invalid")
-    monkeypatch.setenv("ROM_AM_SVD_BACKEND", backend)
-    model = POD()
-    model.decompose(np.eye(3), alg=algorithm)
-    np.testing.assert_allclose(model.reconstruct(), np.eye(3), atol=1e-12)
+    with pytest.raises(ValueError, match="ROM_AM_SVD_THREADS must be a positive integer"):
+        POD().decompose(np.eye(3), alg="snap")
 
 
 def test_backend_selection(monkeypatch):
     monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
-    assert pod_module._use_jax() is False
+    assert parallel_module._use_jax() is False
     monkeypatch.setenv("ROM_AM_SVD_BACKEND", "auto")
-    assert pod_module._use_jax() is (pod_module.jax is not None)
+    assert parallel_module._use_jax() is (pod_module.jax is not None)
     monkeypatch.setenv("ROM_AM_SVD_BACKEND", "other")
     with pytest.raises(ValueError, match="ROM_AM_SVD_BACKEND"):
-        pod_module._use_jax()
-    monkeypatch.setattr(pod_module, "jax", None)
+        parallel_module._use_jax()
+    monkeypatch.setattr(parallel_module, "jax", None)
     monkeypatch.setenv("ROM_AM_SVD_BACKEND", "jax")
     with pytest.raises(ImportError):
-        pod_module._use_jax()
+        parallel_module._use_jax()
 
 
 def test_missing_jax_uses_scipy():
@@ -158,8 +228,9 @@ assert pod.jax is None and not pod._use_jax()
 model = pod.POD()
 model.decompose(pod.np.eye(3))
 pod.np.testing.assert_allclose(model.reconstruct(), pod.np.eye(3))
-from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog, _batched_calibrations
-assert _batched_calibrations is None
+from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
+from rom_am._parallel import _batched_svd_calibrations
+assert _batched_svd_calibrations is None
 surrog = TrackedFluidSurrog.__new__(TrackedFluidSurrog)
 surrog.reducLoad = SimpleNamespace(pod=SimpleNamespace(modes=pod.np.eye(3)))
 surrog.reducLoadLocals = [surrog.reducLoad]

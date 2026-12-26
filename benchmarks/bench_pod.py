@@ -84,3 +84,23 @@ class TimeTrackedCalibrations:
 
     def time_compute_calibrations(self, rank, n_locals):
         self.surrog._compute_calibrations(njobs=1, alg=None)
+
+
+class TimeMinDistBase:
+    """``utils.minDistBase`` with calibrations: the path real runs take in ``initialize_predictions``."""
+
+    params = ([20, 100], [10, 50], [None, "svd"])
+    param_names = ["rank", "n_locals", "alg"]
+    timeout = 300
+
+    def setup(self, rank, n_locals, alg):
+        rng = np.random.default_rng(0)
+        n_dofs = 5_000
+        self.measure = np.linalg.qr(rng.standard_normal((n_dofs, rank)))[0]
+        self.bases = [np.linalg.qr(self.measure + 0.3 * rng.standard_normal((n_dofs, rank)))[0]
+                      for _ in range(n_locals)]
+        self.time_min_dist_base(rank, n_locals, alg)
+
+    def time_min_dist_base(self, rank, n_locals, alg):
+        from rom_am.utils import minDistBase
+        minDistBase(self.bases, self.measure, alg=alg, compute_calibration=True)

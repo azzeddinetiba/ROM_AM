@@ -1,70 +1,8 @@
 import numpy as np
 import scipy.linalg as sp
-import os
-import sys
 import warnings
-from threading import Lock
-from functools import lru_cache
 
-import psutil
-from threadpoolctl import ThreadpoolController
-
-try:
-    import jax
-    import jax.numpy as jnp
-except ModuleNotFoundError as exc:
-    if exc.name not in ("jax", "jaxlib"):
-        raise
-    jax = None
-    jnp = None
-else:
-    jax.config.update("jax_platform_name", "cpu")
-    jax.config.update("jax_enable_x64", True)
-
-_svd_lock = Lock()
-
-
-def _use_jax():
-    """Whether SVDs run on JAX: ROM_AM_SVD_BACKEND=auto (default), jax or scipy."""
-    backend = os.environ.get("ROM_AM_SVD_BACKEND", "auto").lower()
-    if backend not in ("auto", "jax", "scipy"):
-        raise ValueError("ROM_AM_SVD_BACKEND must be 'auto', 'jax' or 'scipy'")
-    if backend == "jax" and jax is None:
-        raise ImportError("ROM_AM_SVD_BACKEND='jax' requires JAX to be installed")
-    return backend != "scipy" and jax is not None
-
-
-@lru_cache(maxsize=1)
-def _blas_threadpools():
-    # Discover loaded BLAS libraries once, after NumPy and SciPy have imported.
-    return ThreadpoolController()
-
-
-def _physical_core_count():
-    physical_cores = psutil.cpu_count(logical=False)
-    if physical_cores is None:
-        warnings.warn("Could not detect physical CPU cores; using one worker. "
-                      "Set ROM_AM_SVD_THREADS to override SVD threading.", RuntimeWarning)
-        return 1
-    if hasattr(os, "sched_getaffinity"):
-        available = len(os.sched_getaffinity(0))
-    else:
-        available = os.cpu_count() or 1
-    return min(physical_cores, available)
-
-
-def _svd_thread_count():
-    override = os.environ.get("ROM_AM_SVD_THREADS")
-    if override is not None:
-        try:
-            threads = int(override)
-        except ValueError as exc:
-            raise ValueError("ROM_AM_SVD_THREADS must be a positive integer") from exc
-        if threads < 1:
-            raise ValueError("ROM_AM_SVD_THREADS must be a positive integer")
-        return threads
-
-    return _physical_core_count()
+from rom_am._parallel import jax, jnp, _use_jax, _blas_thread_limit  # noqa: F401  (jax, jnp: used by callers)
 
 
 class POD:
@@ -135,16 +73,15 @@ class POD:
                 rank = min_dim
 
         if alg == "svd":
-            if _use_jax():
-                # BLAS limits are process-wide; avoid overlapping POD limit scopes.
-                with _svd_lock, _blas_threadpools().limit(limits=_svd_thread_count(), user_api="blas"):
+            with _blas_thread_limit():
+                if _use_jax():
                     u, s, vh = jnp.linalg.svd(X, False)
                     # Materialize asynchronous JAX results before restoring the limits.
                     u = np.array(u)
                     s = np.array(s)
                     vh = np.array(vh)
-            else:
-                u, s, vh = sp.svd(X, False)
+                else:
+                    u, s, vh = sp.svd(X, False)
 
             if opt_trunc:
                 if X.shape[0] <= X.shape[1]:
@@ -169,8 +106,9 @@ class POD:
             s = s[:rank]
 
         elif alg == "snap":
-            cov = X.T @ X
-            lambd, v = np.linalg.eigh(cov)
+            with _blas_thread_limit():
+                cov = X.T @ X
+                lambd, v = np.linalg.eigh(cov)
 
             lambd = np.flip(lambd)
             v = np.flip(v, 1)
