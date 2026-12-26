@@ -25,6 +25,21 @@ jobs:
         python -m pip install --upgrade pip
         pip install asv virtualenv
 
+    - name: Show the runner's cores and SVD thread count
+      # The PR's rule for N (SVD threads): full-speed physical cores. Printed to explain timings.
+      run: |
+        pip install .
+        python - <<'PY'
+        import psutil, scipy.linalg, numpy as np
+        from threadpoolctl import threadpool_info
+        from rom_am import _parallel
+        scipy.linalg.svd(np.eye(2))  # load SciPy's BLAS
+        print("logical CPUs:", psutil.cpu_count(), "| physical cores:", psutil.cpu_count(logical=False),
+              "| full-speed cores:", _parallel._compute_core_count(), "| N:", _parallel._svd_thread_count())
+        for p in threadpool_info():
+            print(p["user_api"], p["internal_api"], p.get("version"), "threads:", p["num_threads"], p["filepath"])
+        PY
+
     - name: Compare the PR with main
       # Both commits are timed on the same runner in the same job, which cancels most of the
       # noise of shared GitHub runners. Regressions only raise a warning; they don't fail the PR.

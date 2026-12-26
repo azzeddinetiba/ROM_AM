@@ -20,6 +20,12 @@ import time
 from importlib.metadata import version
 import os
 import warnings
+from functools import partial
+
+def _product_calibration(product, alg):
+    """Calibration ``u @ vh`` of a product of bases, dropping null directions (``thin=False``)."""
+    u, _, vh = POD().decompose(product, thin=False, alg=alg)
+    return u @ vh
 
 
 class TrackedFluidSurrog:
@@ -377,24 +383,20 @@ class TrackedFluidSurrog:
         if compute_calibs:
             current_basis = self.reducLoad.pod.modes
             alg = _determine_pod_alg_square_matrices(alg=alg, size_=current_basis.shape[1])
-            local_modes = [local.pod.modes for local in self.reducLoadLocals]
+            # Products first, with BLAS's default threads (memory-bound, helped by hyperthreads);
+            # only the small r x r decompositions run under the optimized SVD thread limit.
+            products = [current_basis.T @ local.pod.modes for local in self.reducLoadLocals]
 
             # ------ [Calibrations] : JAX with JIT --------
-            if _parallel._use_batched_svd(alg, local_modes):
+            if _parallel._use_batched_svd(alg, products):
                 with _parallel._blas_thread_limit():
-                    products = np.stack([current_basis.T @ modes for modes in local_modes])
-                    _, calibrations = _parallel._batched_svd_calibrations(products, drop_null=True)
+                    _, calibrations = _parallel._batched_svd_calibrations(np.stack(products), drop_null=True)
                 self.calibrationQs = list(np.asarray(calibrations))
-            else:
-                def _core_calibration_computation(localReducLoad):
-                    prod = POD()
-                    u, _, vh = prod.decompose(
-                        current_basis.T @ localReducLoad.pod.modes, thin=False, alg=alg)
-                    return u @ vh
 
-                # ------ [Calibrations] : free-threading or multiprocessing --------
+            # ------ [Calibrations] : plain loop, free-threading or multiprocessing --------
+            else:
                 self.calibrationQs = _parallel._map_small_decompositions(
-                    _core_calibration_computation, self.reducLoadLocals, njobs)
+                    partial(_product_calibration, alg=alg), products, njobs)
         else:
             self.calibrationQs=already_computed_calibs
         self.stacked_calib = np.stack(self.calibrationQs)

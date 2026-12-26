@@ -39,6 +39,13 @@ def exp_U(U, delt):
 
     return np.linalg.multi_dot((U, vh.T, np.diag(np.cos(sig)), vh)) + np.linalg.multi_dot((q, np.diag(np.sin(sig)), vh))
 
+def _product_dist(product, alg, compute_calibration=False):
+    """Grassmann distance and optional calibration from the product ``V.T @ U`` of two bases."""
+    u, sig, vh = POD().decompose(product, thin=True, alg=alg)
+    calib = u @ vh if compute_calibration else None
+    return np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)), calib
+
+
 def angles(U, V, alg=None, compute_calibration=False):
     alg = _determine_pod_alg_square_matrices(alg, U.shape[1])
     prod = POD()
@@ -57,25 +64,28 @@ def dist(U, V, alg=None, compute_calibration=False):
 def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=False):
     """Grassmann distances from ``measureBase`` to each basis, and optionally the calibrations.
 
-    ``alg`` as in ``_determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available,
-    all the products go through one batched JIT SVD; otherwise ``dist`` is mapped over the
-    bases with ``_map_small_decompositions`` (``njobs`` applies there).
+    The products ``measureBase.T @ base`` are computed first, with BLAS's default threads:
+    they depend on memory bandwidth, which hyperthreads help. Only their small r x r
+    decompositions run under the SVD thread limit. ``alg`` as in
+    ``_determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available, all the
+    products go through one batched JIT SVD; otherwise they are mapped with
+    ``_parallel._map_small_decompositions`` (``njobs`` applies there).
     """
     alg = _determine_pod_alg_square_matrices(alg, measureBase.shape[1])
+    products = [measureBase.T @ base for base in bases_list]
 
     # ------ [Distances and calibrations] : JAX with JIT --------
-    if _parallel._use_batched_svd(alg, bases_list):
+    if _parallel._use_batched_svd(alg, products):
         with _parallel._blas_thread_limit():
-            products = np.stack([measureBase.T @ base for base in bases_list])
-            sigs, calibs = (np.asarray(a) for a in _parallel._batched_svd_calibrations(products))
+            sigs, calibs = (np.asarray(a) for a in _parallel._batched_svd_calibrations(np.stack(products)))
         dists = np.array([np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)) for sig in sigs])
         calibs = list(calibs) if compute_calibration else [None] * len(bases_list)
 
-    # ------ [Distances and calibrations] : free-threading or multiprocessing --------
+    # ------ [Distances and calibrations] : plain loop, free-threading or multiprocessing --------
     else:
         dists_and_calibs = _parallel._map_small_decompositions(
-            partial(dist, V=measureBase, alg=alg, compute_calibration=compute_calibration),
-            bases_list, njobs)
+            partial(_product_dist, alg=alg, compute_calibration=compute_calibration),
+            products, njobs)
         dists, calibs = zip(*dists_and_calibs)
         dists = np.array(list(dists))
         calibs = list(calibs)
