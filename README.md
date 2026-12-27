@@ -29,8 +29,8 @@
 pip install .
 ```
 
-**Tested on:** Windows 10, Ubuntu 20.04, and macOS 12.0+  
-**Python versions:** 3.8, 3.9 and 3.13
+**Tested on:** Windows, Ubuntu and macOS with arm64 and x64 architectures.
+**Python versions:** 3.10 and free-threaded 3.15.3.
 
 ### Example Data Files (Optional)
 
