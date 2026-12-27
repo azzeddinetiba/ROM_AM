@@ -6,14 +6,13 @@ otherwise (`ROM_AM_SVD_BACKEND=auto`, `jax` or `scipy`). With either backend, th
 BLAS thread limit defaults to the number of full-speed physical cores, capped by
 the number of logical CPUs available to the process through CPU affinity:
 
-- Apple Silicon: performance cores only (`hw.perflevel0.physicalcpu`, 4 on an M1).
+- Apple Silicon: performance cores only (`hw.perflevel0.physicalcpu`).
 - Hybrid Intel CPUs on Linux (12th gen and later): physical P-cores, when
   `/sys/devices/cpu_core/cpus` is exposed (often not under WSL).
 - Otherwise: physical cores, so hyperthread siblings are not counted.
 
-Hyperthread siblings and efficiency cores slow a multithreaded SVD down: each step
-is split evenly between threads and waits for the slowest one (see `out-arm64.log`,
-where 4 threads is fastest on an M1 and 8 is several times slower). If core
+Hyperthread siblings and efficiency cores *_usually_* slow a multithreaded SVD down: each step
+is split evenly between threads and waits for the slowest one. If core
 detection is unavailable, it warns and uses one thread.
 
 Override the limit with a positive integer, for example:
