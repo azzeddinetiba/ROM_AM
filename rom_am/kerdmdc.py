@@ -1,6 +1,7 @@
 import numpy as np
 from rom_am.pod import POD
 import warnings
+from rom_am.pod import covariance_eigendecomposition
 
 
 class KERDMDC:
@@ -87,8 +88,24 @@ class KERDMDC:
         XoTXo = self.kernel(Yout, Yout)
 
         # Eigendecomposition of X.T @ Y to compute singular values and time coefficients
-        vhi, si, s_invi = self.snap_svd(XiTXi, rank, opt_trunc, tikhonov)
-        vho, so, s_invo = self.snap_svd(XoTXo, rank, opt_trunc, tikhonov)
+        vi, si, s_invi, _ = covariance_eigendecomposition(XiTXi,
+                                                          rank=rank,
+                                                          opt_trunc=opt_trunc,
+                                                          snap_matrix_shape=X.shape,
+                                                          thin=False)
+        vhi = vi.T
+        vo, so, s_invo, _ = covariance_eigendecomposition(XoTXo,
+                                                          rank=rank,
+                                                          opt_trunc=opt_trunc,
+                                                          snap_matrix_shape=X.shape,
+                                                          thin=False)
+        vho = vo.T
+        self.tikhonov = tikhonov
+        if self.tikhonov:
+            self.xi_cond = np.linalg.cond(XiTXi)
+            self.xo_cond = np.linalg.cond(XoTXo)
+            s_invi *= si**2 / (si**2 + self.tikhonov * self.xi_cond)
+            s_invo *= so**2 / (so**2 + self.tikhonov * self.xo_cond)
 
         # Compute K^
         self._A = np.linalg.multi_dot(
@@ -182,43 +199,3 @@ class KERDMDC:
                             self.kernel(xin, self.Xin).T).ravel()
 
         return pred
-
-    def snap_svd(self, mat, rank, opt_trunc, tikhonov):
-        vals, v = np.linalg.eigh(mat)
-
-        vals = np.flip(vals)
-        v = np.flip(v, 1)
-        vals[vals < 1e-10] = 0
-        s = np.sqrt(vals)
-
-        if opt_trunc:
-            if self.nx <= self.n_timesteps:
-                beta = self.nx/self.n_timesteps
-            else:
-                beta = self.n_timesteps/self.nx
-            omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
-            tau = np.median(s) * omega
-            rank = np.sum(s > tau)
-        else:
-            if rank is None:
-                rank = len(vals[vals > 1e-10])
-            else:
-                if rank == 0:
-                    rank = len(vals[vals > 1e-10])
-                elif 0 < rank < 1:
-                    rank = np.searchsorted(
-                        np.cumsum(s**2 / (s**2).sum()), rank) + 1
-
-        s = s[:rank]
-        s_inv = np.zeros(s.shape)
-        s_inv[s > 1e-10] = 1.0 / s[s > 1e-10]
-        self.tikhonov = tikhonov
-        if self.tikhonov:
-            self.x_cond = np.linalg.cond(mat)
-        if self.tikhonov:
-            s_inv *= s**2 / (s**2 + self.tikhonov * self.x_cond)
-
-        v = v[:, :rank]
-        vh = v.T
-
-        return vh, s, s_inv

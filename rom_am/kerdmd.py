@@ -1,6 +1,7 @@
 import numpy as np
 from numpy import s_
 from rom_am.dmd import DMD
+from rom_am.pod import covariance_eigendecomposition
 
 
 class KERDMD(DMD):
@@ -77,7 +78,16 @@ class KERDMD(DMD):
         XTX = self.kernel(X, X)
 
         # Eigendecomposition of X.T @ Y to compute singular values and time coefficients
-        vh, s, s_inv = self.snap_svd(XTX, rank, opt_trunc, tikhonov)
+        v, s, s_inv, self._kept_rank = covariance_eigendecomposition(XTX,
+                                                                     rank=rank,
+                                                                     opt_trunc=opt_trunc,
+                                                                     snap_matrix_shape=X.shape,
+                                                                     thin=False)
+        vh = v.T
+        self.tikhonov = tikhonov
+        if self.tikhonov:
+            self.x_cond = np.linalg.cond(XTX)
+            s_inv *= s**2 / (s**2 + self.tikhonov * self.x_cond)
 
         # Computing the Koopman operator approximation
         self._A = np.linalg.multi_dot(
@@ -111,48 +121,6 @@ class KERDMD(DMD):
         self.modes = None
 
         return 0, s, vh
-
-    def snap_svd(self, mat, rank, opt_trunc, tikhonov):
-        vals, v = np.linalg.eigh(mat)
-
-        vals = np.flip(vals)
-        v = np.flip(v, 1)
-        vals[vals < 1e-10] = 0
-        s = np.sqrt(vals)
-
-        if opt_trunc:
-            if self.init.shape[0] <= self.n_timesteps:
-                beta = self.init.shape[0]/self.n_timesteps
-            else:
-                beta = self.n_timesteps/self.init.shape[0]
-            omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
-            tau = np.median(s) * omega
-            rank = np.sum(s > tau)
-        else:
-            if rank is None:
-                rank = len(vals[vals > 1e-10])
-            else:
-                if rank == 0:
-                    rank = len(vals[vals > 1e-10])
-                elif 0 < rank < 1:
-                    rank = np.searchsorted(
-                        np.cumsum(s**2 / (s**2).sum()), rank) + 1
-
-        s = s[:rank]
-        s_inv = np.zeros(s.shape)
-        s_inv[s > 1e-10] = 1.0 / s[s > 1e-10]
-        self.tikhonov = tikhonov
-        if self.tikhonov:
-            self.x_cond = np.linalg.cond(mat)
-        if self.tikhonov:
-            s_inv *= s**2 / (s**2 + self.tikhonov * self.x_cond)
-
-        v = v[:, :rank]
-        vh = v.T
-
-        self._kept_rank = rank
-
-        return vh, s, s_inv
 
     @property
     def left_eigvectors(self):

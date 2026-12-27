@@ -222,7 +222,7 @@ class TestTrackedFluidSurrogComputeCalibrations:
         assert isinstance(surrog.calibrationQs, list)
         assert all(isinstance(q, np.ndarray) for q in surrog.calibrationQs)
         assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
-        assert_allclose(surrog.stacked_calib[1], np.diag([1., 1., 0., 0.]), atol=1e-12)
+        assert_allclose(surrog.stacked_calib[1], np.diag([1., 1., 1., 0.]), atol=1e-12)
         assert_allclose(surrog.stacked_calib[2], np.zeros((4, 4)), atol=1e-12)
 
     @pytest.mark.parametrize("gil_enabled", [True, False, None])

@@ -14,8 +14,10 @@ class EDMD(DMD):
         super().__init__()
         self._accuracy = None
         self.tall = False
+        self.observables_scaling = None
 
-    def decompose(self, X, alg="svd", rank=None, opt_trunc=False, tikhonov=0, sorting="abs", Y=None, dt=None, observables=None):
+    def decompose(self, X, alg="svd", rank=None, opt_trunc=False, tikhonov=0, sorting="abs", Y=None, dt=None,
+                  observables=None, scale_observables=True):
         """Training the extended dynamic mode decomposition[1, 3] model, using the input data X and Y
             Cases where the number of timesteps is much bigger than the number of observables
             considered.
@@ -59,6 +61,21 @@ class EDMD(DMD):
             from the state variables
             if None, the eDMD considers the input snapshots
             Default : None
+        scale_observables : bool, optional
+            Only used when the observables matrix is wide (more time steps than
+            observables) or X and Y differ in size, i.e. when X @ X.T is decomposed.
+            If True, X @ X.T is decomposed as D (X @ X.T) D, with D = diag(d) and
+            d_i = 1 / ||X_i|| (the norm of the i-th observable row; 1 for a row that
+            is all zero), and the scaling is undone in the operator. Observables of
+            very different magnitudes (e.g. x and a load of order 1e6) otherwise
+            square an already large condition number, and the singular value
+            tolerance then drops directions that carry the model. The operator A is
+            unchanged when X @ X.T is invertible. d is stored in
+            ``observables_scaling`` (None when no scaling is applied); the returned
+            u, s, vh, the rank truncation and the Tikhonov regularization (``x_cond``
+            is then computed on the kept directions) refer to the scaled matrix
+            D (X @ X.T) D.
+            Default : True
 
         References
         ----------
@@ -81,13 +98,13 @@ class EDMD(DMD):
         Returns
         ------
         u : numpy.ndarray, of size(N, r)
-            POD modes of X * X.T
+            POD modes of X * X.T (of D X * X.T D if scale_observables)
 
         s : numpy.ndarray, of size(r, )
-            The singular values of X * X.T
+            The singular values of X * X.T (of D X * X.T D if scale_observables)
 
         vh : numpy.ndarray, of size(r, m)
-            The time dynamics of X * X.T
+            The time dynamics of X * X.T (of D X * X.T D if scale_observables)
 
         """
         if observables is not None:
@@ -118,8 +135,6 @@ class EDMD(DMD):
             self.tall = True
 
         self.tikhonov = tikhonov
-        if self.tikhonov:
-            self.x_cond = np.linalg.cond(X)
 
         self.n_timesteps = X.shape[1]
         self.init = X[:, 0]
@@ -130,6 +145,16 @@ class EDMD(DMD):
         else:
             A1 = Y @ X.T
             A2 = X @ X.T
+            self.observables_scaling = None
+            if scale_observables:
+                # Scaling of the observables: D A2 D with d_i = 1 / ||X_i||
+                row_norms = np.sqrt(np.diag(A2))
+                d = np.ones_like(row_norms)
+                d[row_norms > 0] = 1.0 / row_norms[row_norms > 0]
+                self.observables_scaling = d
+                A2 = A2 * d[:, None] * d[None, :]
+            elif self.tikhonov:
+                self.x_cond = np.linalg.cond(X)
             # POD Decomposition of the (X X.T) matrix
             self.pod_ = POD()
             self.pod_.decompose(A2, alg=alg, rank=rank,
@@ -140,9 +165,14 @@ class EDMD(DMD):
             s_inv = np.zeros(s.shape)
             s_inv = 1 / s
             s_inv_ = s_inv.copy()
+            if self.tikhonov and self.observables_scaling is not None:
+                self.x_cond = np.sqrt(s[0] / s[-1])  # cond(D X) on the kept directions, from the small matrix
             if self.tikhonov:
                 s_inv_ *= s**2 / (s**2 + self.tikhonov * self.x_cond)
             A2_pinv = np.linalg.multi_dot((vh.T, np.diag(s_inv_), u.T))
+            if self.observables_scaling is not None:
+                d = self.observables_scaling
+                A2_pinv = d[:, None] * A2_pinv * d[None, :]  # pinv(A2) = D pinv(D A2 D) D
             self._kept_rank = self.pod_.kept_rank
 
             # Computing the Koopman operator approximation

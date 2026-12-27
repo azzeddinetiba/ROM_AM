@@ -390,7 +390,7 @@ class TrackedFluidSurrog:
             # ------ [Calibrations] : JAX with JIT --------
             if _parallel._use_batched_svd(alg, products):
                 with _parallel._blas_thread_limit():
-                    _, calibrations = _parallel._batched_svd_calibrations(np.stack(products), drop_null=True)
+                    _, calibrations = _parallel._batched_svd_calibrations(np.stack(products), clip_singvals=True)
                 self.calibrationQs = list(np.asarray(calibrations))
 
             # ------ [Calibrations] : plain loop, free-threading or multiprocessing --------

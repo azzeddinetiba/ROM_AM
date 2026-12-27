@@ -163,15 +163,19 @@ def _inherit_blas_thread_limit():
 
 
 if jax is not None:
-    @partial(jax.jit, static_argnames="drop_null")
-    def _batched_svd_calibrations(products, drop_null=False):
+    @partial(jax.jit, static_argnames="clip_singvals")
+    def _batched_svd_calibrations(products, clip_singvals=False):
         """Singular values and calibrations ``u @ vh`` of a (p, r, r) stack, in one JIT SVD.
 
-        ``drop_null`` drops the singular directions with ``s <= 1e-10``, like ``POD.decompose(thin=False)``.
+        ``clip_singvals`` drops, in each matrix, the singular directions with
+        ``s <= n * eps * s_max`` (n its largest dimension), the "svd" rule of
+        ``pod.clip_singular_values``, written here for jit and a whole stack.
         """
         u, s, vh = jnp.linalg.svd(products, full_matrices=False)
-        if drop_null:
-            u = u * (s > 1e-10)[..., None, :]
+        if clip_singvals:
+            # s is sorted in decreasing order: s[..., :1] is each matrix's s_max
+            limit = max(products.shape[-2:]) * jnp.finfo(products.dtype).eps * s[..., :1]
+            u = u * (s > limit)[..., None, :]
         return s, u @ vh
 else:
     _batched_svd_calibrations = None
