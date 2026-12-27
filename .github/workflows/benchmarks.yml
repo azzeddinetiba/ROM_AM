@@ -30,6 +30,7 @@ jobs:
 
     - name: Show the runner's cores and SVD thread count
       # The PR's rule for N (SVD threads): full-speed physical cores. Printed to explain timings.
+      shell: bash
       run: |
         pip install .
         python - <<'PY'
@@ -46,6 +47,7 @@ jobs:
     - name: Compare the PR with main
       # Both commits are timed on the same runner in the same job, which cancels most of the
       # noise of shared GitHub runners. Regressions only raise a warning; they don't fail the PR.
+      shell: bash
       run: |
         git fetch origin main
         asv machine --yes
