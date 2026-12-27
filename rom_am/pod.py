@@ -4,7 +4,64 @@ import warnings
 
 from rom_am._parallel import jax, jnp, _use_jax, _blas_thread_limit  # noqa: F401  (jax, jnp: used by callers)
 
+def clip_singular_values(matrix_shape, singular_values, alg):
+    """Tolerance below which singular values are numerical noise.
 
+    The singular values (or the directions they carry) below the returned value
+    are not resolved in double precision and should be discarded. The tolerance
+    is relative to the largest singular value, so the decision does not depend
+    on the scale of the data. The function only returns the threshold; the
+    caller does the clipping.
+
+    Parameters
+    ----------
+    matrix_shape : tuple of int
+        Shape of the decomposed matrix X (for "snap", the shape of X, not of
+        the X.T @ X matrix): its largest dimension n enters the tolerance.
+    singular_values : numpy.ndarray, of size (r, )
+        Singular values of X. For "snap", the square roots of the eigenvalues
+        of X.T @ X. An empty array gives a tolerance of 0.
+    alg : str
+        Algorithm that computed the singular values: "svd" or "snap".
+
+    Returns
+    -------
+    float
+        The tolerance, with eps the float64 machine epsilon (about 2.2e-16):
+            - "svd":  n * eps * s_max
+            - "snap": sqrt(n * eps) * s_max
+
+    Raises
+    ------
+    ValueError
+        If alg is neither "svd" nor "snap".
+
+    Notes
+    -----
+    A backward-stable SVD computes the singular values of X with an absolute
+    error of about n * eps * s_max, so smaller values cannot be told apart from
+    zero. This is the rule of ``numpy.linalg.matrix_rank``.
+
+    "snap" computes the eigenvalues s**2 of X.T @ X instead, with an absolute
+    error of about n * eps * s_max**2. A singular value is therefore only
+    reliable above sqrt(n * eps) * s_max: forming X.T @ X squares the
+    condition number. For n = 120, the tolerances are about 2.7e-14 * s_max
+    ("svd") and 1.6e-7 * s_max ("snap").
+
+    References
+    ----------
+    [1] G. H. Golub and C. F. Van Loan, Matrix Computations, 4th ed.,
+    Johns Hopkins University Press, 2013, Sections 2.4 and 8.6.
+    """
+    max_sing_val = 0
+    if len(singular_values) > 0:
+        max_sing_val = np.max(singular_values)
+    if  alg=="svd":
+        return max(matrix_shape) * np.finfo(float).eps * max_sing_val
+    elif alg == "snap":
+        return np.sqrt(max(matrix_shape) * np.finfo(float).eps)*max_sing_val
+    else:
+        raise ValueError("Invalid method, choose `snap` or `svd`.")
 class POD:
     """
     Proper Orthogonal Decomposition Class
@@ -96,7 +153,8 @@ class POD:
                     if thin:
                         rank = min_dim
                     else:
-                        rank = len(s[s > 1e-10])
+                        limit = clip_singular_values(X.shape, s, alg)
+                        rank = len(s[s > limit])
                 elif 0 < rank < 1:
                     rank = np.searchsorted(
                         np.cumsum(s**2 / (s**2).sum()), rank) + 1
@@ -106,40 +164,15 @@ class POD:
             s = s[:rank]
 
         elif alg == "snap":
-            with _blas_thread_limit():
-                cov = X.T @ X
-                lambd, v = np.linalg.eigh(cov)
-
-            lambd = np.flip(lambd)
-            v = np.flip(v, 1)
-            lambd[lambd < 1e-10] = 0
-            s = np.sqrt(lambd)
-
-            if opt_trunc:
-                if X.shape[0] <= X.shape[1]:
-                    beta = X.shape[0]/X.shape[1]
-                else:
-                    beta = X.shape[1]/X.shape[0]
-                omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
-                tau = np.median(s) * omega
-                rank = np.sum(s > tau)
-            else:
-                if rank == 0 or rank == min_dim:
-                    if thin:
-                        rank = min_dim
-                    else:
-                        rank = len(lambd[lambd > 1e-10])
-                elif 0 < rank < 1:
-                    rank = np.searchsorted(
-                        np.cumsum(s**2 / (s**2).sum()), rank) + 1
-
-            s = s[:rank]
-            s_inv = np.zeros(s.shape)
-            s_inv[s > 1e-10] = 1.0 / s[s > 1e-10]
-            v = v[:, :rank]
+            cov = X.T @ X
+            # For POD, rank = min_dim means all the ranks, like rank = 0
+            v, s, s_inv, rank = covariance_eigendecomposition(cov,
+                                                              rank=0 if rank == min_dim else rank,
+                                                              opt_trunc=opt_trunc,
+                                                              snap_matrix_shape=X.shape,
+                                                              thin=thin)
             vh = v.T
-
-            u = X @ v[:, :rank] * s_inv
+            u = X @ v * s_inv
         else:
             raise AssertionError
 
@@ -260,3 +293,87 @@ class POD:
         self._pod_coeff = self._pod_coeff[:new_dim, :]
         self.time = self.time[:new_dim, :]
         self.singvals = self.singvals[:new_dim]
+
+def covariance_eigendecomposition(covariance_matrix, rank, opt_trunc, snap_matrix_shape, thin):
+    """Singular values and right singular vectors of X from its Gram matrix X.T @ X.
+
+    The "snap" algorithm, shared by ``POD.decompose(alg="snap")`` and the kernel
+    DMDs, where the Gram matrix is a kernel matrix k(X, X). The eigenvalues
+    lambda of the Gram matrix give the singular values s = sqrt(lambda); the
+    directions below the "snap" tolerance of ``clip_singular_values`` are set
+    to s = 0 and get s_inv = 0.
+
+    Parameters
+    ----------
+    covariance_matrix : numpy.ndarray, of size (m, m)
+        Symmetric positive semi-definite Gram matrix X.T @ X (or k(X, X)).
+    rank : None, int or float
+        if None or 0, the directions above the tolerance are kept
+        (with thin=True and rank=0, all the min(snap_matrix_shape) ones)
+        if 0 < rank < 1, it is used as the percentage of the energy that
+        should be kept, and the rank is computed accordingly
+        if int, the rank is kept as given (zeroed directions included)
+    opt_trunc : bool
+        if True the rank is the optimal hard threshold of Gavish and Donoho,
+        and rank is ignored
+    snap_matrix_shape : tuple of int
+        Shape (N, m) of the data X the Gram matrix was formed from. It sets
+        the tolerance (see ``clip_singular_values``), min_dim and the aspect
+        ratio of the optimal truncation.
+    thin : bool
+        if True and rank is 0, min_dim directions are kept, those below the
+        tolerance included
+
+    Returns
+    -------
+    v : numpy.ndarray, of size (m, r)
+        Eigenvectors of the Gram matrix (right singular vectors of X), by
+        decreasing singular value
+    s : numpy.ndarray, of size (r, )
+        The singular values, 0 for the directions below the tolerance
+    s_inv : numpy.ndarray, of size (r, )
+        1 / s, and 0 where s = 0
+    rank : int
+        The kept rank r
+    """
+    min_dim = min(snap_matrix_shape[0], snap_matrix_shape[1])
+
+    with _blas_thread_limit():
+        lambd, v = np.linalg.eigh(covariance_matrix)
+
+    lambd = np.flip(lambd)
+    v = np.flip(v, 1)
+    lambd[lambd < 0] = 0 # Removing just the negative values for now
+    s = np.sqrt(lambd)
+    limit        = clip_singular_values(snap_matrix_shape, s, "snap")
+    keep         = s > limit
+    s[~keep]     = 0
+    lambd[~keep] = 0
+
+    if opt_trunc:
+        if snap_matrix_shape[0] <= snap_matrix_shape[1]:
+            beta = snap_matrix_shape[0]/snap_matrix_shape[1]
+        else:
+            beta = snap_matrix_shape[1]/snap_matrix_shape[0]
+        omega = 0.56 * beta**3 - 0.95 * beta**2 + 1.82 * beta + 1.43
+        tau = np.median(s) * omega
+        rank = np.sum(s > tau)
+    else:
+        if rank is None:
+            rank = keep.sum()
+        elif rank == 0:
+            if thin:
+                rank = min_dim
+            else:
+                rank = keep.sum()
+        elif 0 < rank < 1:
+            rank = np.searchsorted(
+                np.cumsum(s**2 / (s**2).sum()), rank) + 1
+
+    s = s[:rank]
+    s_inv = np.zeros(s.shape)
+    s_inv[keep[:rank]] = 1.0 / s[keep[:rank]]
+    v = v[:, :rank]
+
+    return v, s, s_inv, rank
+
