@@ -13,7 +13,7 @@ import copy
 from scipy.spatial import KDTree
 from sklearn.preprocessing import MinMaxScaler
 from rom_am.pod import POD
-from rom_am.utils import rank1_update
+from rom_am.utils.riemannian import rank1_update
 from rom_am.rpod import _compute_past
 
 class MovingFluidSurrog:

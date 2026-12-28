@@ -6,7 +6,7 @@ from rom_am.pod import POD
 from rom_am.dmd import DMD
 from rom_am.hodmd import HODMD
 from copy import deepcopy
-import utils
+from rom_am.utils import riemannian
 
 
 class ManDMD:
@@ -116,8 +116,8 @@ class ManDMD:
                                            alg=alg, dt=dt, rank=rank, opt_trunc=opt_trunc, tikhonov=tikhonov, sorting=sorting)
             b = dmd_model._compute_amplitudes(method=2)
 
-            stacked_Ulog[i, :, :] = utils.log_U(ref_U, dmd_model.modes)
-            stacked_Alog[i, :, :] = utils.log_A(ref_A, dmd_model.A_tilde)
+            stacked_Ulog[i, :, :] = riemannian.log_U(ref_U, dmd_model.modes)
+            stacked_Alog[i, :, :] = riemannian.log_A(ref_A, dmd_model.A_tilde)
             if method == 2 or method == 4:
                 stacked_b[i, :] = b
             if method == 4:
@@ -166,9 +166,9 @@ class ManDMD:
         given_b = False
         b = None
         phi = None
-        U_pred = utils.exp_U(self.ref_U, self.f_U(mu.T)[0, :, :])
+        U_pred = riemannian.exp_U(self.ref_U, self.f_U(mu.T)[0, :, :])
 
-        A_pred = utils.exp_A(self.ref_A, self.f_A(mu.T)[0, :, :])
+        A_pred = riemannian.exp_A(self.ref_A, self.f_A(mu.T)[0, :, :])
         if method == 2 or method == 4:
             b = self.f_b(mu.T)[0, :]
         if method == 4 or method == 14:

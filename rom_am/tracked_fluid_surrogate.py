@@ -14,7 +14,8 @@ from scipy.spatial import KDTree
 from sklearn.preprocessing import MinMaxScaler
 from rom_am.pod import POD
 from rom_am import _parallel
-from rom_am.utils import rank1_update, _determine_pod_alg_square_matrices, angles
+from rom_am.utils.riemannian import rank1_update, angles
+from rom_am.utils.linalg import _determine_pod_alg_square_matrices
 from rom_am.rpod import _compute_past
 import time
 from importlib.metadata import version

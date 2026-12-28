@@ -1,7 +1,7 @@
 import numpy as np
 from rom_am.dmd import DMD
 from scipy.spatial import KDTree
-import utils
+from rom_am.utils import optimization
 
 class CnvxDMD:
     """
@@ -157,7 +157,7 @@ class CnvxDMD:
         _, ii = self.param_tree.query(mu.ravel(), k=k)
         new_snaps = self.data[ii, :, :]
 
-        weights = utils.cnvx_nnls(mu, self.params[:, ii], mu=nnls_tikhonov)
+        weights = optimization.cnvx_nnls(mu, self.params[:, ii], mu=nnls_tikhonov)
         weighted_snaps = np.dot(new_snaps.T, weights).T
 
         # DMD Decomposition

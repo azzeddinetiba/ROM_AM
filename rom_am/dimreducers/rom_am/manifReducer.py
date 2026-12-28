@@ -3,7 +3,7 @@ from rom_am.pod import POD
 from rom_am.rom import ROM
 from rom_am.dimreducers.rom_DimensionalityReducer import *
 from rom_am.dimreducers.rom_am.podReducer import PodReducer
-from rom_am import utils
+from rom_am.utils import riemannian
 from scipy.interpolate import RBFInterpolator
 
 
@@ -52,7 +52,7 @@ class ManifInterpReducer(RomDimensionalityReducer):
         # stacked_romNorms[:, iref] = bases_list[iref].rom.snap_norms
         # stacked_romMeans[:, iref] = bases_list[iref].rom.mean_flow
         for i in np.delete(np.arange(0, self._p), iref):
-            stacked_U_log[i, :, :] = utils.log_U(
+            stacked_U_log[i, :, :] = riemannian.log_U(
                 bases_list[iref].pod.modes, bases_list[i].pod.modes)
             # stacked_romNorms[:, i] = bases_list[i].rom.snap_norms
             # stacked_romMeans[:, i] = bases_list[i].rom.mean_flow
@@ -83,13 +83,13 @@ class ManifInterpReducer(RomDimensionalityReducer):
         if preComputed_basis is not None:
             U_pred = preComputed_basis
         else:
-            U_pred = utils.exp_U(self.reducRef.pod.modes,
+            U_pred = riemannian.exp_U(self.reducRef.pod.modes,
                                 self.f_U(new_mu.T)[0, :, :]
                                 #  self.f_U.predict(new_mu.T).reshape(self.high_dim, self.latent_dim)
                                 )
         self.pod.modes = U_pred
 
-        idClosestBase, _, distsToPredictedBase, calibs = utils.minDistBase(
+        idClosestBase, _, distsToPredictedBase, calibs = riemannian.minDistBase(
             [a.pod.modes for a in bases_list], U_pred, njobs=njobs, alg=alg, compute_calibration=compute_calibration)
         self.weights = distsToPredictedBase**(-self._m)
         self.weights /= np.sum(self.weights)

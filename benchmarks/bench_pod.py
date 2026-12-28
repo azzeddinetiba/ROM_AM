@@ -87,7 +87,7 @@ class TimeTrackedCalibrations:
 
 
 class TimeMinDistBase:
-    """``utils.minDistBase`` with calibrations: the path real runs take in ``initialize_predictions``."""
+    """``utils.riemannian.minDistBase`` with calibrations: the path real runs take in ``initialize_predictions``."""
 
     params = ([20, 100], [10, 50], [None, "svd"])
     param_names = ["rank", "n_locals", "alg"]
@@ -102,5 +102,8 @@ class TimeMinDistBase:
         self.time_min_dist_base(rank, n_locals, alg)
 
     def time_min_dist_base(self, rank, n_locals, alg):
-        from rom_am.utils import minDistBase
+        try:
+            from rom_am.utils.riemannian import minDistBase
+        except ImportError:  # commits before the split of rom_am/utils.py
+            from rom_am.utils import minDistBase
         minDistBase(self.bases, self.measure, alg=alg, compute_calibration=True)

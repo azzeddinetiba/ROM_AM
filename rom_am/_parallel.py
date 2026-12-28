@@ -1,6 +1,6 @@
 """Backend, core counting and threading for rom_am's SVDs and small decompositions.
 
-Imports nothing from rom_am, so ``pod``, ``utils`` and the surrogates can all import it.
+Imports nothing from rom_am, so ``pod``, ``utils.riemannian`` and the surrogates can all import it.
 
 - SVD backend: JAX when installed (``ROM_AM_SVD_BACKEND=auto|jax|scipy``).
 - Thread count N for one SVD: ``ROM_AM_SVD_THREADS``, or the full-speed physical cores.
@@ -169,7 +169,7 @@ if jax is not None:
 
         ``clip_singvals`` drops, in each matrix, the singular directions with
         ``s <= n * eps * s_max`` (n its largest dimension), the "svd" rule of
-        ``pod.clip_singular_values``, written here for jit and a whole stack.
+        ``utils.linalg.clip_singular_values``, written here for jit and a whole stack.
         """
         u, s, vh = jnp.linalg.svd(products, full_matrices=False)
         if clip_singvals:
