@@ -9,6 +9,12 @@ from rom_am.pod import POD
 from rom_am import _parallel
 from rom_am.utils.linalg import determine_pod_alg_square_matrices
 from functools import partial
+import warnings
+
+_SNAP_FALLBACK_WARNING = (
+    "snap could not resolve every singular direction of some products of bases (singular "
+    "values below sqrt(n * eps) * s_max, see utils.linalg.clip_singular_values): their "
+    "calibrations were recomputed with svd. alg='svd' avoids decomposing them twice.")
 
 
 def log_A(A, At, exp = False):
@@ -44,20 +50,56 @@ def exp_U(U, delt):
 
     return np.linalg.multi_dot((U, vh.T, np.diag(np.cos(sig)), vh)) + np.linalg.multi_dot((q, np.diag(np.sin(sig)), vh))
 
+def _calibration_decomposition(product, alg, thin):
+    """POD of a product of bases for a calibration ``u @ vh``, falling back from snap to svd.
+
+    A calibration needs every singular direction: when snap sets some singular value to 0
+    (below its tolerance, see ``utils.linalg.clip_singular_values``), the product is
+    decomposed again with svd, with the same ``thin``. Returns ``u, s, vh, fell_back``.
+    """
+    pod_ = POD()
+    u, s, vh = pod_.decompose(product, thin=thin, alg=alg)
+    if alg == "snap" and (pod_.kept_rank < min(product.shape) or np.any(s == 0)):
+        u, s, vh = POD().decompose(product, thin=thin, alg="svd")
+        return u, s, vh, True
+    return u, s, vh, False
+
+
+def _warn_snap_fallback(n_fallbacks):
+    """One warning per call when some calibrations fell back from snap to svd."""
+    if n_fallbacks:
+        warnings.warn(_SNAP_FALLBACK_WARNING, RuntimeWarning, stacklevel=3)
+
+
 def _product_dist(product, alg, compute_calibration=False):
-    """Grassmann distance and optional calibration from the product ``V.T @ U`` of two bases."""
-    u, sig, vh = POD().decompose(product, thin=True, alg=alg)
-    calib = u @ vh if compute_calibration else None
-    return np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)), calib
+    """Grassmann distance, optional calibration and fall-back flag from the product ``V.T @ U``.
+
+    The distance alone needs no fall back: a singular value set to 0 by snap gives an angle
+    of pi/2, at most sqrt(n * eps) away from the true one.
+    """
+    if compute_calibration:
+        u, sig, vh, fell_back = _calibration_decomposition(product, alg, thin=True)
+        calib = u @ vh
+    else:
+        u, sig, vh = POD().decompose(product, thin=True, alg=alg)
+        calib, fell_back = None, False
+    return np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)), calib, fell_back
 
 
 def angles(U, V, alg=None, compute_calibration=False):
+    """Principal angles between the bases U and V, and optionally the calibration.
+
+    With ``compute_calibration`` and snap, the product falls back to svd when snap cannot
+    resolve all its singular directions (a RuntimeWarning says so).
+    """
     alg = determine_pod_alg_square_matrices(alg, U.shape[1])
-    prod = POD()
-    u, sig, vh = prod.decompose(V.T @ U, thin=True, alg=alg)
     calib = None
     if compute_calibration:
+        u, sig, vh, fell_back = _calibration_decomposition(V.T @ U, alg, thin=True)
+        _warn_snap_fallback(fell_back)
         calib = u @ vh
+    else:
+        u, sig, vh = POD().decompose(V.T @ U, thin=True, alg=alg)
 
     return np.arccos(sig[sig<1]), calib
 
@@ -74,7 +116,9 @@ def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=
     decompositions run under the SVD thread limit. ``alg`` as in
     ``determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available, all the
     products go through one batched JIT SVD; otherwise they are mapped with
-    ``_parallel._map_small_decompositions`` (``njobs`` applies there).
+    ``_parallel._map_small_decompositions`` (``njobs`` applies there). With snap, the
+    calibrations of the products snap cannot fully resolve are recomputed with svd, and
+    one RuntimeWarning is issued.
     """
     alg = determine_pod_alg_square_matrices(alg, measureBase.shape[1])
     products = [measureBase.T @ base for base in bases_list]
@@ -88,12 +132,13 @@ def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=
 
     # ------ [Distances and calibrations] : plain loop, free-threading or multiprocessing --------
     else:
-        dists_and_calibs = _parallel._map_small_decompositions(
+        results = _parallel._map_small_decompositions(
             partial(_product_dist, alg=alg, compute_calibration=compute_calibration),
             products, njobs)
-        dists, calibs = zip(*dists_and_calibs)
+        dists, calibs, fell_back = zip(*results)
         dists = np.array(list(dists))
         calibs = list(calibs)
+        _warn_snap_fallback(sum(fell_back))
     id_ = np.argmin(dists)
     return id_, dists[id_], dists, calibs
 
