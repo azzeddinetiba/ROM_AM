@@ -31,7 +31,7 @@ pip install .
 
 **Tested on:** Windows, Ubuntu and macOS with arm64 and x64 architectures.
 
-**Python versions:** >=3.8. Tested on 3.10 and free-threaded 3.15.3 (not yet on Github CI).
+**Python versions:** >=3.8. Tested on 3.14 (standard and free-threaded).
 
 ### Example Data Files (Optional)
 
