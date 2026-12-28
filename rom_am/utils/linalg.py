@@ -65,7 +65,7 @@ def clip_singular_values(matrix_shape, singular_values, alg):
         raise ValueError("Invalid method, choose `snap` or `svd`.")
 
 
-def _determine_pod_alg_square_matrices(alg, size_):
+def determine_pod_alg_square_matrices(alg, size_):
     """Algorithm for the small square products of bases (angles, calibrations).
 
     """
