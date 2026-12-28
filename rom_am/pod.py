@@ -287,12 +287,21 @@ def covariance_eigendecomposition(covariance_matrix, rank, opt_trunc, snap_matri
 
     lambd = np.flip(lambd)
     v = np.flip(v, 1)
-    lambd[lambd < 0] = 0 # Removing just the negative values for now
+    # eigh can return tiny negative eigenvalues:
+    # lambd is in decreasing order - scalar checks on its ends skip the masks 
+    # is nothing is negative or below the tolerance.
+    if lambd.size and lambd[-1] < 0:
+        lambd[lambd < 0] = 0
     s = np.sqrt(lambd)
-    limit        = clip_singular_values(snap_matrix_shape, s, "snap")
-    keep         = s > limit
-    s[~keep]     = 0
-    lambd[~keep] = 0
+    limit = clip_singular_values(snap_matrix_shape, s, "snap")
+    if s.size == 0 or s[-1] > limit:
+        keep = None  # every direction is above the tolerance
+        n_kept = s.size
+    else:
+        keep = s > limit
+        s[~keep] = 0
+        lambd[~keep] = 0
+        n_kept = keep.sum()
 
     if opt_trunc:
         if snap_matrix_shape[0] <= snap_matrix_shape[1]:
@@ -304,19 +313,22 @@ def covariance_eigendecomposition(covariance_matrix, rank, opt_trunc, snap_matri
         rank = np.sum(s > tau)
     else:
         if rank is None:
-            rank = keep.sum()
+            rank = n_kept
         elif rank == 0:
             if thin:
                 rank = min_dim
             else:
-                rank = keep.sum()
+                rank = n_kept
         elif 0 < rank < 1:
             rank = np.searchsorted(
                 np.cumsum(s**2 / (s**2).sum()), rank) + 1
 
     s = s[:rank]
-    s_inv = np.zeros(s.shape)
-    s_inv[keep[:rank]] = 1.0 / s[keep[:rank]]
+    if keep is None:
+        s_inv = 1.0 / s
+    else:
+        s_inv = np.zeros(s.shape)
+        s_inv[keep[:rank]] = 1.0 / s[keep[:rank]]
     v = v[:, :rank]
 
     return v, s, s_inv, rank

@@ -59,7 +59,8 @@ def _calibration_decomposition(product, alg, thin):
     """
     pod_ = POD()
     u, s, vh = pod_.decompose(product, thin=thin, alg=alg)
-    if alg == "snap" and (pod_.kept_rank < min(product.shape) or np.any(s == 0)):
+    # Zeroed singular values are at the end of s (decreasing order). We can check using s[-1]
+    if alg == "snap" and (pod_.kept_rank < min(product.shape) or (s.size and s[-1] == 0)):
         u, s, vh = POD().decompose(product, thin=thin, alg="svd")
         return u, s, vh, True
     return u, s, vh, False
