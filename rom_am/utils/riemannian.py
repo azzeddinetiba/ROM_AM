@@ -77,13 +77,17 @@ def _product_dist(product, alg, compute_calibration=False):
     The distance alone needs no fall back: a singular value set to 0 by snap gives an angle
     of pi/2, at most sqrt(n * eps) away from the true one.
     """
+
     if compute_calibration:
         u, sig, vh, fell_back = _calibration_decomposition(product, alg, thin=True)
-        calib = u @ vh
+        calibration           = u @ vh
     else:
-        u, sig, vh = POD().decompose(product, thin=True, alg=alg)
-        calib, fell_back = None, False
-    return np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)), calib, fell_back
+        u, sig, vh             = POD().decompose(product, thin=True, alg=alg)
+        calibration, fell_back = None, False
+
+    distance = np.sqrt(np.sum(np.arccos(sig[sig < 1])**2))
+
+    return distance, calibration, fell_back
 
 
 def angles(U, V, alg=None, compute_calibration=False):
@@ -92,20 +96,25 @@ def angles(U, V, alg=None, compute_calibration=False):
     With ``compute_calibration`` and snap, the product falls back to svd when snap cannot
     resolve all its singular directions (a RuntimeWarning says so).
     """
-    alg = determine_pod_alg_square_matrices(alg, U.shape[1])
-    calib = None
+    alg         = determine_pod_alg_square_matrices(alg, U.shape[1])
+    calibration = None
+
     if compute_calibration:
         u, sig, vh, fell_back = _calibration_decomposition(V.T @ U, alg, thin=True)
         _warn_snap_fallback(fell_back)
-        calib = u @ vh
+        calibration           = u @ vh
     else:
-        u, sig, vh = POD().decompose(V.T @ U, thin=True, alg=alg)
+        u, sig, vh            = POD().decompose(V.T @ U, thin=True, alg=alg)
 
-    return np.arccos(sig[sig<1]), calib
+    angles_ = np.arccos(sig[sig<1])
+    return angles_, calibration
 
 def dist(U, V, alg=None, compute_calibration=False):
-    angles_, calib = angles(U, V, alg, compute_calibration)
-    return np.sqrt(np.sum(angles_**2)), calib
+
+    angles_, calibration_ = angles(U, V, alg, compute_calibration)
+    distances_            = np.sqrt(np.sum(angles_**2))
+
+    return distances_, calibration_
 
 
 def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=False):
@@ -120,27 +129,29 @@ def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=
     calibrations of the products snap cannot fully resolve are recomputed with svd, and
     one RuntimeWarning is issued.
     """
-    alg = determine_pod_alg_square_matrices(alg, measureBase.shape[1])
+    alg      = determine_pod_alg_square_matrices(alg, measureBase.shape[1])
     products = [measureBase.T @ base for base in bases_list]
 
     # ------ [Distances and calibrations] : JAX with JIT --------
     if _parallel._use_batched_svd(alg, products):
         with _parallel._blas_thread_limit():
-            sigs, calibs = (np.asarray(a) for a in _parallel._batched_svd_calibrations(np.stack(products)))
-        dists = np.array([np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)) for sig in sigs])
-        calibs = list(calibs) if compute_calibration else [None] * len(bases_list)
+            sigs, calibrations = (np.asarray(a) for a in _parallel._batched_svd_calibrations(np.stack(products)))
+        distances              = np.array([np.sqrt(np.sum(np.arccos(sig[sig < 1])**2)) for sig in sigs])
+        calibrations           = list(calibrations) if compute_calibration else [None] * len(bases_list)
 
     # ------ [Distances and calibrations] : plain loop, free-threading or multiprocessing --------
     else:
-        results = _parallel._map_small_decompositions(
+        dists_and_calibs = _parallel._map_small_decompositions(
             partial(_product_dist, alg=alg, compute_calibration=compute_calibration),
             products, njobs)
-        dists, calibs, fell_back = zip(*results)
-        dists = np.array(list(dists))
-        calibs = list(calibs)
+        distances, calibrations, fell_back = zip(*dists_and_calibs)
+        distances                          = np.array(list(distances))
+        calibrations                       = list(calibrations)
         _warn_snap_fallback(sum(fell_back))
-    id_ = np.argmin(dists)
-    return id_, dists[id_], dists, calibs
+
+    id_ = np.argmin(distances)
+
+    return id_, distances[id_], distances, calibrations
 
 def rank1_update(basis:np.ndarray, new_vectors: np.ndarray, stepsize = None):
     """Updating the basis matrix using GROUSE 1 rank update

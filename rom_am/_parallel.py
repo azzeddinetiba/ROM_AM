@@ -201,15 +201,18 @@ def _map_small_decompositions(func, items, njobs=1):
       ``N // njobs`` BLAS threads, so that all workers together use about N threads
       (N: ``_svd_thread_count()``).
     """
+
     if not getattr(sys, "_is_gil_enabled", lambda: True)():
         with _blas_thread_limit(1):
             with ThreadPoolExecutor(max_workers=_compute_core_count(),
                                     initializer=_inherit_blas_thread_limit) as pool:
                 return list(pool.map(func, items))
     njobs = effective_n_jobs(njobs)
+
     if njobs == 1:
         with _blas_thread_limit():
             return [func(item) for item in items]
     threads = max(1, _svd_thread_count() // njobs)
+
     return Parallel(n_jobs=njobs, backend='loky')(
         delayed(_run_with_blas_limit)(func, threads, item) for item in items)
