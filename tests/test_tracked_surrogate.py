@@ -282,14 +282,12 @@ class TestTrackedFluidSurrogComputeCalibrations:
         assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
 
     def test_explicit_snapshot_bypasses_batch(self, calibration_case):
-        surrog, _ = calibration_case
-        with patch.object(surrogate_module._parallel, "_batched_svd_calibrations") as batch:
+        # diag(2, 1, 1e-12, 0) is below snap's resolution: it falls back to svd, so all match svd
+        surrog, expected = calibration_case
+        with patch.object(surrogate_module._parallel, "_batched_svd_calibrations") as batch, \
+             pytest.warns(RuntimeWarning, match="recomputed with svd"):
             surrog._compute_calibrations(alg="snap")
             batch.assert_not_called()
-        expected = []
-        for local in surrog.reducLoadLocals:
-            u, _, vh = surrogate_module.POD().decompose(local.pod.modes, alg="snap")
-            expected.append(u @ vh)
         assert_allclose(surrog.stacked_calib, expected, atol=1e-12)
 
     def test_precomputed_calibrations_bypass_backends(self, calibration_case):

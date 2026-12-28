@@ -14,7 +14,7 @@ from scipy.spatial import KDTree
 from sklearn.preprocessing import MinMaxScaler
 from rom_am.pod import POD
 from rom_am import _parallel
-from rom_am.utils.riemannian import rank1_update, angles
+from rom_am.utils.riemannian import rank1_update, angles, _calibration_decomposition, _warn_snap_fallback
 from rom_am.utils.linalg import determine_pod_alg_square_matrices
 from rom_am.rpod import _compute_past
 import time
@@ -24,9 +24,10 @@ import warnings
 from functools import partial
 
 def _product_calibration(product, alg):
-    """Calibration ``u @ vh`` of a product of bases, dropping null directions (``thin=False``)."""
-    u, _, vh = POD().decompose(product, thin=False, alg=alg)
-    return u @ vh
+    """Calibration ``u @ vh`` of a product of bases, dropping null directions (``thin=False``),
+    and whether it fell back from snap to svd (see ``utils.riemannian._calibration_decomposition``)."""
+    u, _, vh, fell_back = _calibration_decomposition(product, alg, thin=False)
+    return u @ vh, fell_back
 
 
 class TrackedFluidSurrog:
@@ -396,8 +397,10 @@ class TrackedFluidSurrog:
 
             # ------ [Calibrations] : plain loop, free-threading or multiprocessing --------
             else:
-                self.calibrationQs = _parallel._map_small_decompositions(
+                results = _parallel._map_small_decompositions(
                     partial(_product_calibration, alg=alg), products, njobs)
+                self.calibrationQs = [calib for calib, _ in results]
+                _warn_snap_fallback(sum(fell_back for _, fell_back in results))
         else:
             self.calibrationQs=already_computed_calibs
         self.stacked_calib = np.stack(self.calibrationQs)

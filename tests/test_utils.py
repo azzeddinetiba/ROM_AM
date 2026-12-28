@@ -3,6 +3,7 @@ Tests for the rom_am/utils modules (riemannian, linalg, optimization)
 """
 
 import pytest
+import warnings
 import numpy as np
 from numpy.testing import assert_allclose
 from helpers import _random_orthonormal
@@ -199,6 +200,24 @@ class TestMinDistBase:
         assert batched[0] == looped[0]
         assert_allclose(batched[2], looped[2], atol=1e-8)
         assert_allclose(np.stack(batched[3]), np.stack(looped[3]), atol=1e-8)
+
+    def test_snap_calibration_falls_back_to_svd(self, monkeypatch):
+        # Cosines from 1 to 1e-11: snap zeroes those below sqrt(n eps) ~ 1e-7, which breaks the
+        # calibration; it must fall back to svd (one warning) and give an orthogonal calibration.
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", "scipy")
+        r = 12
+        measure = _random_orthonormal(40, r, seed=7)
+        complement = np.linalg.qr(np.eye(40)[:, r:] - measure @ (measure.T @ np.eye(40)[:, r:]))[0]
+        cosines = np.logspace(0, -11, r)
+        base = np.linalg.qr(measure * cosines + complement[:, :r] * np.sqrt(1 - cosines**2))[0]
+        with pytest.warns(RuntimeWarning, match="recomputed with svd"):
+            _, _, dists, calibs = minDistBase([base, measure], measure, alg="snap", compute_calibration=True)
+        for calib in calibs:
+            assert_allclose(calib.T @ calib, np.eye(r), atol=1e-10)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")      # distances alone never fall back
+            _, _, dists_only, _ = minDistBase([base, measure], measure, alg="snap")
+        assert_allclose(dists_only, dists, atol=1e-6)
 
 
 class TestRank1Update:
