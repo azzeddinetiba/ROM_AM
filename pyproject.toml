@@ -33,6 +33,7 @@ deep-learning = [
 [tool.setuptools]
 packages = [
 	"rom_am",
+	"rom_am.utils",
 	"rom_am.regressors",
 	"rom_am.dimreducers",
 	"rom_am.dimreducers.rom_am"

@@ -1,5 +1,5 @@
 """
-Tests for rom_am/utils.py 
+Tests for the rom_am/utils modules (riemannian, linalg, optimization)
 """
 
 import pytest
@@ -7,7 +7,7 @@ import numpy as np
 from numpy.testing import assert_allclose
 from helpers import _random_orthonormal
 
-from rom_am.utils import (
+from rom_am.utils.riemannian import (
     log_A,
     exp_A,
     log_U,
@@ -16,9 +16,9 @@ from rom_am.utils import (
     dist,
     minDistBase,
     rank1_update,
-    cnvx_nnls,
-    _determine_pod_alg_square_matrices,
 )
+from rom_am.utils.optimization import cnvx_nnls
+from rom_am.utils.linalg import _determine_pod_alg_square_matrices
 
 
 class TestLogExpA:

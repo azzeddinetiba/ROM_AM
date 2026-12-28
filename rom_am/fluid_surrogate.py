@@ -8,7 +8,7 @@ from rom_am.dimreducers.rom_am.manifReducer import ManifInterpReducer
 from rom_am.regressors.rbfRegressor import RBFRegressor
 from rom_am.regressors.polynomialDynamicalRegressor import PolynomialDynamicalRegressor
 from warnings import warn
-from . import utils
+from rom_am.utils import optimization
 import pickle
 import copy
 from scipy.spatial import KDTree
@@ -302,7 +302,7 @@ class FluidSurrog:
                     new_preds[i, self.reducLoadLocals[i].pod.invertedModes, :] = - \
                         new_preds[i, self.reducLoadLocals[i].pod.invertedModes, :]
                     new_preds = self.reducLoad.calibrationQ @ new_preds
-            weights = utils.cnvx_nnls(self.scaleTree.transform(params.T).T,
+            weights = optimization.cnvx_nnls(self.scaleTree.transform(params.T).T,
                                       self.scaleTree.transform(self.params[:, closestParamsIds].T).T, mu=nnls_tikhonov)
 
             predicted_ = self.reducLoad.decode(np.dot(new_preds.T, weights).T)
