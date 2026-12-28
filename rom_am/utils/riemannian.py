@@ -7,7 +7,7 @@ from scipy.linalg import logm, expm
 import numpy as np
 from rom_am.pod import POD
 from rom_am import _parallel
-from rom_am.utils.linalg import _determine_pod_alg_square_matrices
+from rom_am.utils.linalg import determine_pod_alg_square_matrices
 from functools import partial
 
 
@@ -52,7 +52,7 @@ def _product_dist(product, alg, compute_calibration=False):
 
 
 def angles(U, V, alg=None, compute_calibration=False):
-    alg = _determine_pod_alg_square_matrices(alg, U.shape[1])
+    alg = determine_pod_alg_square_matrices(alg, U.shape[1])
     prod = POD()
     u, sig, vh = prod.decompose(V.T @ U, thin=True, alg=alg)
     calib = None
@@ -72,11 +72,11 @@ def minDistBase(bases_list, measureBase, njobs=1, alg=None, compute_calibration=
     The products ``measureBase.T @ base`` are computed first, with BLAS's default threads:
     they depend on memory bandwidth, which hyperthreads help. Only their small r x r
     decompositions run under the SVD thread limit. ``alg`` as in
-    ``_determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available, all the
+    ``determine_pod_alg_square_matrices``. With ``alg="svd"`` and JAX available, all the
     products go through one batched JIT SVD; otherwise they are mapped with
     ``_parallel._map_small_decompositions`` (``njobs`` applies there).
     """
-    alg = _determine_pod_alg_square_matrices(alg, measureBase.shape[1])
+    alg = determine_pod_alg_square_matrices(alg, measureBase.shape[1])
     products = [measureBase.T @ base for base in bases_list]
 
     # ------ [Distances and calibrations] : JAX with JIT --------

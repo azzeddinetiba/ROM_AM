@@ -15,7 +15,7 @@ from sklearn.preprocessing import MinMaxScaler
 from rom_am.pod import POD
 from rom_am import _parallel
 from rom_am.utils.riemannian import rank1_update, angles
-from rom_am.utils.linalg import _determine_pod_alg_square_matrices
+from rom_am.utils.linalg import determine_pod_alg_square_matrices
 from rom_am.rpod import _compute_past
 import time
 from importlib.metadata import version
@@ -371,7 +371,7 @@ class TrackedFluidSurrog:
     def _compute_calibrations(self, njobs=1, alg=None, already_computed_calibs=None):
         """Calibrate local bases, reusing supplied calibrations when available.
 
-        ``alg=None`` means the snapshot algorithm (see ``_determine_pod_alg_square_matrices``);
+        ``alg=None`` means the snapshot algorithm (see ``determine_pod_alg_square_matrices``);
         with ``alg="svd"`` and JAX available (see ``ROM_AM_SVD_BACKEND``), one batched JIT SVD is used.
         Otherwise see ``_parallel._map_small_decompositions``. Every path shares POD's temporary,
         process-wide BLAS limits (``ROM_AM_SVD_THREADS``).
@@ -383,7 +383,7 @@ class TrackedFluidSurrog:
                 compute_calibs = True
         if compute_calibs:
             current_basis = self.reducLoad.pod.modes
-            alg = _determine_pod_alg_square_matrices(alg=alg, size_=current_basis.shape[1])
+            alg = determine_pod_alg_square_matrices(alg=alg, size_=current_basis.shape[1])
             # Products first, with BLAS's default threads (memory-bound, helped by hyperthreads);
             # only the small r x r decompositions run under the optimized SVD thread limit.
             products = [current_basis.T @ local.pod.modes for local in self.reducLoadLocals]

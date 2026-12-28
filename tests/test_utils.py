@@ -18,7 +18,7 @@ from rom_am.utils.riemannian import (
     rank1_update,
 )
 from rom_am.utils.optimization import cnvx_nnls
-from rom_am.utils.linalg import _determine_pod_alg_square_matrices
+from rom_am.utils.linalg import determine_pod_alg_square_matrices
 
 
 class TestLogExpA:
@@ -259,18 +259,18 @@ class TestCnvxNnls:
 class TestDeterminePodAlg:
 
     def test_small_size_returns_snap(self):
-        alg = _determine_pod_alg_square_matrices(None, 100)
+        alg = determine_pod_alg_square_matrices(None, 100)
         assert alg == "snap"
 
     def test_large_size_returns_snap(self):
-        alg = _determine_pod_alg_square_matrices(None, 500)
+        alg = determine_pod_alg_square_matrices(None, 500)
         assert alg == "snap"
 
     def test_explicit_alg_passed_through(self):
-        assert _determine_pod_alg_square_matrices("svd",  10) == "svd"
-        assert _determine_pod_alg_square_matrices("snap", 10) == "snap"
+        assert determine_pod_alg_square_matrices("svd",  10) == "svd"
+        assert determine_pod_alg_square_matrices("snap", 10) == "snap"
 
     def test_invalid_alg_raises(self):
         with pytest.raises(AssertionError):
-            _determine_pod_alg_square_matrices("bad", 10)
+            determine_pod_alg_square_matrices("bad", 10)
 
