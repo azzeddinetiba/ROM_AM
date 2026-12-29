@@ -209,7 +209,7 @@ class TestTrackedFluidSurrogComputeCalibrations:
         ]
         expected = []
         for matrix in matrices:
-            u, _, vh = surrogate_module.POD().decompose(matrix, alg="svd")
+            u, _, vh = pod_module.POD().decompose(matrix, alg="svd")
             expected.append(u @ vh)
         return surrog, np.stack(expected)
 
