@@ -91,28 +91,104 @@ def _product_dist(product, alg, compute_calibration=False):
     return distance, calibration, fell_back
 
 
-def angles(U, V, alg=None, compute_calibration=False):
+def angles(U, V, alg=None, compute_calibration=False, aligned_high_accuracy=False):
     """Principal angles between the bases U and V, and optionally the calibration.
 
-    With ``compute_calibration`` and snap, the product falls back to svd when snap cannot
-    resolve all its singular directions (a RuntimeWarning says so).
+    Parameters
+    ----------
+    U : numpy.ndarray, of size (n, p)
+        First basis, with orthonormal columns.
+    V : numpy.ndarray, of size (n, q)
+        Second basis, with orthonormal columns.
+    alg : str or None, optional
+        Algorithm decomposing the small product ``V.T @ U``: "svd" or "snap".
+        None gives "snap" (see ``determine_pod_alg_square_matrices``).
+        Default : None
+    compute_calibration : bool, optional
+        If True, the calibration ``u @ vh`` is computed from the SVD
+        ``V.T @ U = u @ diag(sig) @ vh``. With snap, the product falls back to svd when
+        snap cannot resolve all its singular directions (a RuntimeWarning says so).
+        Default : False
+    aligned_high_accuracy : bool, optional
+        If True, the angles below pi/4 are computed from their sines instead of their
+        cosines (see Notes). It is slower: it adds the SVD of an (n, min(p, q)) matrix.
+        Default : False
+
+    Returns
+    -------
+    angles_ : numpy.ndarray, of size (min(p, q), )
+        Principal angles in radians, in [0, pi/2], in increasing order.
+    calibration : numpy.ndarray, of size (q, p), or None
+        The calibration, None if ``compute_calibration`` is False.
+
+    Notes
+    -----
+    The cosines of the angles are the singular values of ``V.T @ U``. Since
+    cos(theta) = 1 - theta**2 / 2 + ..., arccos cannot resolve the angles below about
+    sqrt(eps), 1e-8 in double precision. The sines are the singular values of the residual
+    ``U - V @ V.T @ U`` (roles of U and V swapped if p > q), and arcsin is accurate for small
+    angles [1].
+
+    ``aligned_high_accuracy`` does not change the angles above pi/4. Near pi/2, "svd" is
+    more accurate than "snap", which loses the smallest cosines.
+
+    References
+    ----------
+    [1] A. V. Knyazev and M. E. Argentati, Principal angles between subspaces in an
+    A-based scalar product: algorithms and perturbation estimates, SIAM Journal on
+    Scientific Computing, 23(6), 2008-2040, 2002.
     """
     alg         = determine_pod_alg_square_matrices(alg, U.shape[1])
     calibration = None
+    V_T_U       = V.T @ U
 
     if compute_calibration:
-        u, sig, vh, fell_back = _calibration_decomposition(V.T @ U, alg, thin=True)
+        u, sig, vh, fell_back = _calibration_decomposition(V_T_U, alg, thin=True)
         _warn_snap_fallback(fell_back)
         calibration           = u @ vh
     else:
-        u, sig, vh            = POD().decompose(V.T @ U, thin=True, alg=alg)
+        u, sig, vh            = POD().decompose(V_T_U, thin=True, alg=alg)
 
-    angles_ = np.arccos(sig[sig<1])
+    # Here we compute the angles, and we filter the singular values bigger than 1.
+    angles_ = np.arccos(np.minimum(sig, 1.))
+
+    if aligned_high_accuracy:
+        mask = sig ** 2 >= 0.5  # A mask for small angles
+        if mask.any():
+            # We compute the matrix of projection on the complement of the U (or the V) basis
+            # The singular values mu = sqrt(1 - sig**2). Hence, theta_k = arcsin(mu).
+            # Since arcsin will be applied here, the angles will be in descending order, 
+            # so we have to flip them.
+            U2          = U - V @ V_T_U if U.shape[1] <= V.shape[1] else V - U @ V_T_U.T
+            _, mu, _    = POD().decompose(U2, thin=True, alg="svd")
+            angl_by_sin = np.arcsin(np.clip(mu, -1., 1.))[::-1]
+            angles_     = np.where(mask, angl_by_sin, angles_)
+
     return angles_, calibration
 
-def dist(U, V, alg=None, compute_calibration=False):
+def dist(U, V, alg=None, compute_calibration=False, aligned_high_accuracy=False):
+    """Grassmann distance between the bases U and V, and optionally the calibration.
 
-    angles_, calibration_ = angles(U, V, alg, compute_calibration)
+    The distance is the 2-norm of the principal angles, ``sqrt(sum(theta_k**2))``.
+
+    Parameters
+    ----------
+    U, V, alg, compute_calibration
+        As in ``angles``.
+    aligned_high_accuracy : bool, optional
+        As in ``angles``. Useful for nearly identical subspaces, whose distance is otherwise
+        not resolved below about 1e-8. It is slower.
+        Default : False
+
+    Returns
+    -------
+    distances_ : float
+        The Grassmann distance.
+    calibration_ : numpy.ndarray or None
+        The calibration, None if ``compute_calibration`` is False.
+    """
+
+    angles_, calibration_ = angles(U, V, alg, compute_calibration, aligned_high_accuracy)
     distances_            = np.sqrt(np.sum(angles_**2))
 
     return distances_, calibration_

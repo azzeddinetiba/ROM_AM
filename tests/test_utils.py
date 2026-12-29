@@ -6,7 +6,7 @@ import pytest
 import warnings
 import numpy as np
 from numpy.testing import assert_allclose
-from helpers import _random_orthonormal
+from helpers import _bases_with_angles, _random_orthonormal
 
 from rom_am.utils.riemannian import (
     log_A,
@@ -161,6 +161,54 @@ class TestAnglesAndDist:
         assert calib is not None
         assert calib.shape == (4, 4)
         assert_allclose(calib @ calib.T, np.eye(4), atol=1e-10)
+
+    @pytest.mark.parametrize("mix", [False, True])
+    @pytest.mark.parametrize("alg", ["snap", "svd"])
+    def test_angles_small_intermediate_and_orthogonal(self, alg, mix):
+        """The applied angles are recovered, on both sides of pi/4.
+
+        Compared with the applied angles and not with scipy.linalg.subspace_angles, which
+        returns 0 for the smallest one here (seen with SciPy 1.7.1).
+        """
+        applied_angles = [np.pi/6, np.pi/2, 1.122e-8]
+        U, V = _bases_with_angles(40, applied_angles, seed=0, mix=mix)
+
+        angs, _ = angles(U, V, alg=alg, aligned_high_accuracy=True)
+
+        small, intermediate, orthogonal = angs
+        assert_allclose(small, 1.122e-8, rtol=1e-6)
+        assert_allclose(intermediate, np.pi/6, rtol=1e-12)
+        # snap only resolves cosines above about sqrt(eps)
+        assert_allclose(orthogonal, np.pi/2, atol=1e-7 if alg == "snap" else 1e-12)
+
+    @pytest.mark.parametrize("alg", ["snap", "svd"])
+    def test_angles_different_ranks(self, alg):
+        """U and V can have different numbers of columns, in either order."""
+        U, V = _bases_with_angles(40, [1e-9, 1e-5, 0.3, 1.], seed=0)
+
+        for A, B in ((U, V[:, :2]), (U[:, :2], V)):
+            angs, _ = angles(A, B, alg=alg, aligned_high_accuracy=True)
+            assert_allclose(angs, [1e-9, 1e-5], rtol=1e-5)
+
+    @pytest.mark.parametrize("aligned_high_accuracy", [False, True])
+    @pytest.mark.parametrize("alg", ["snap", "svd"])
+    def test_aligned_bases_give_no_nan(self, alg, aligned_high_accuracy):
+        """Cosines rounded above 1 give angles near 0, not NaN, and no angle is dropped."""
+        for seed in range(20):
+            U, V = _bases_with_angles(200, np.zeros(10), seed=seed, mix=True)
+            angs, _ = angles(U, V, alg=alg, aligned_high_accuracy=aligned_high_accuracy)
+            assert angs.shape == (10,)
+            assert np.all(angs < 1e-6)
+
+    @pytest.mark.parametrize("alg", ["snap", "svd"])
+    def test_dist_small_angles(self, alg):
+        """The distance between nearly identical subspaces is resolved below sqrt(eps)."""
+        theta = np.array([1e-10, 2e-10, 3e-9])
+        U, V = _bases_with_angles(40, theta, seed=0, mix=True)
+
+        d, _ = dist(U, V, alg=alg, aligned_high_accuracy=True)
+
+        assert_allclose(d, np.linalg.norm(theta), rtol=1e-5)
 
 
 class TestMinDistBase:
