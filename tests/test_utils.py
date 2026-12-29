@@ -267,6 +267,42 @@ class TestMinDistBase:
             _, _, dists_only, _ = minDistBase([base, measure], measure, alg="snap")
         assert_allclose(dists_only, dists, atol=1e-6)
 
+    @pytest.mark.parametrize("n_cols", [(3, 3), (3, 2), (2, 3)])
+    @pytest.mark.parametrize("njobs", [1, 2])
+    @pytest.mark.parametrize("alg", ["snap", "svd"])
+    @pytest.mark.parametrize("backend", ["scipy", "jax"])
+    def test_aligned_high_accuracy(self, monkeypatch, backend, alg, njobs, n_cols):
+        """Distances below sqrt(eps) are resolved and ranked, on every route and for different ranks."""
+        import rom_am._parallel as parallel_module
+        if backend == "jax" and parallel_module.jax is None:
+            pytest.skip("Requires JAX")
+        monkeypatch.setenv("ROM_AM_SVD_BACKEND", backend)
+        p, q = n_cols
+        theta = np.array([1e-10, 2e-10, 3e-9])
+        # The columns are paired (mix=False): the first ones have the first angles.
+        measure, _ = _bases_with_angles(40, theta, seed=0)
+        scales = [5., 1., 3., 1e8]      # the last basis has an angle of 0.3
+        bases = [_bases_with_angles(40, s * theta, seed=0)[1][:, :p] for s in scales]
+        expected = np.linalg.norm(theta[:min(p, q)]) * np.array(scales)
+
+        idx, dmin, dists, _ = minDistBase(bases, measure[:, :q], njobs=njobs, alg=alg,
+                                          aligned_high_accuracy=True)
+
+        assert idx == 1
+        assert dmin == dists[1]
+        assert_allclose(dists, expected, rtol=1e-5)
+
+    def test_one_snap_fallback_warning(self):
+        """One warning per call, however many calibrations fell back to svd."""
+        measure, base = _bases_with_angles(40, [0.1, np.pi/2], seed=0)
+        for call in (lambda: minDistBase([base] * 3, measure, alg="snap", compute_calibration=True),
+                     lambda: angles(base, measure, alg="snap", compute_calibration=True)):
+            with warnings.catch_warnings(record=True) as caught:
+                warnings.simplefilter("always")
+                call()
+            assert len([w for w in caught if "recomputed with svd" in str(w.message)]) == 1
+            assert caught[0].filename == __file__
+
 
 class TestRank1Update:
 

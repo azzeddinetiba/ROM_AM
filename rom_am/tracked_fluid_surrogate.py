@@ -35,7 +35,7 @@ class TrackedFluidSurrog:
     def __init__(self, maxLen=6900, reTrainThres=240, parametric=False, updateBasis=False, updateThres=300,
                  updateOmega=False, njobs_online=1, alg_square_matrices=None, m=2, update_omega_with_basis=False,
                  automatic_weight=False, automatic_weight_at_retrain = False, eps_for_automatic_weight=2.,
-                 output_folder=None):
+                 output_folder=None, aligned_high_accuracy=False):
         self.trainIn = collections.deque(maxlen=maxLen)
         self.trainOut = collections.deque(maxlen=maxLen)
         self.maxLen = maxLen
@@ -91,6 +91,7 @@ class TrackedFluidSurrog:
         if self.output_folder is None:
             self.output_folder = 'coSimData'
         os.makedirs("./"+self.output_folder, exist_ok=True)
+        self.aligned_high_accuracy=aligned_high_accuracy
 
     def sigmoid(self, x, n=1, eps=0.1):
         s = int(n/2)
@@ -267,7 +268,7 @@ class TrackedFluidSurrog:
             # indicator = np.linalg.norm(self.cloneBasis.T @ self.cloneBasis - np.eye(self.reducLoad.latent_dim))
             if computeAngle:
                 self.recursive_angles.append(
-                    angles(tmpBasis, self.cloneBasis)[0])
+                    angles(tmpBasis, self.cloneBasis, aligned_high_accuracy=self.aligned_high_accuracy)[0])
 
             if self.countUpdate > self.updateThres:
                 if solidReduc is not None:
@@ -321,7 +322,8 @@ class TrackedFluidSurrog:
 
         calibs = self.reducLoad.predictNewModes(
             None, self.reducLoadLocals, self.cloneBasis.copy(), njobs=self.njobs_online,
-            alg=self.alg_square_matrices, compute_calibration=True)
+            alg=self.alg_square_matrices, compute_calibration=True,
+            aligned_high_accuracy=self.aligned_high_accuracy)
 
         self.regressor.append(copy.deepcopy(self.new_regressor))
         self.new_regressor = None
@@ -455,7 +457,8 @@ class TrackedFluidSurrog:
 
         if not self._predictedBasis:
             calibs = self.reducLoad.predictNewModes(params, self.reducLoadLocals, njobs=njobs, alg=alg,
-                                                    compute_calibration=True)
+                                                    compute_calibration=True,
+                                                    aligned_high_accuracy=self.aligned_high_accuracy)
             if self.updateBasis:
                 self.cloneBasis = self.reducLoad.pod.modes.copy()
                 # self.L = (self.cloneBasis.T @ prevLoad) @ (self.cloneBasis.T @ prevLoad).T

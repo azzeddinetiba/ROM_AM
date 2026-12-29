@@ -186,13 +186,13 @@ def _use_batched_svd(alg, matrices):
     return alg == "svd" and _use_jax() and len({m.shape for m in matrices}) == 1
 
 
-def _run_with_blas_limit(func, threads, item):
-    """``func(item)`` under a BLAS limit of ``threads``: runs in a loky worker process."""
+def _run_with_blas_limit(func, threads, item, kwargs):
+    """``func(item, **kwargs)`` under a BLAS limit of ``threads``: runs in a loky worker process."""
     with _blas_thread_limit(threads):
-        return func(item)
+        return func(item, **kwargs)
 
 
-def _map_small_decompositions(func, items, njobs=1):
+def _map_small_decompositions(func, items, njobs=1, **item_kwargs):
     """``[func(item) for item in items]`` for small decompositions, on the platform's threading route.
 
     - Free-threaded Python: physical-core worker threads, one BLAS thread each (``njobs`` ignored).
@@ -200,19 +200,27 @@ def _map_small_decompositions(func, items, njobs=1):
     - ``njobs > 1`` (or -1, as in joblib): loky worker processes, each limited to
       ``N // njobs`` BLAS threads, so that all workers together use about N threads
       (N: ``_svd_thread_count()``).
+
+    ``item_kwargs`` are lists with one value per item, given to ``func`` by keyword:
+    ``_map_small_decompositions(f, [a, b], x=[1, 2])`` is ``[f(a, x=1), f(b, x=2)]``.
     """
+    for name, values in item_kwargs.items():
+        if len(values) != len(items):
+            raise ValueError(f"{name} has {len(values)} values for {len(items)} items")
+    kwargs_list = [{name: values[i] for name, values in item_kwargs.items()} for i in range(len(items))]
 
     if not getattr(sys, "_is_gil_enabled", lambda: True)():
         with _blas_thread_limit(1):
             with ThreadPoolExecutor(max_workers=_compute_core_count(),
                                     initializer=_inherit_blas_thread_limit) as pool:
-                return list(pool.map(func, items))
+                return list(pool.map(lambda item, kwargs: func(item, **kwargs), items, kwargs_list))
     njobs = effective_n_jobs(njobs)
 
     if njobs == 1:
         with _blas_thread_limit():
-            return [func(item) for item in items]
+            return [func(item, **kwargs) for item, kwargs in zip(items, kwargs_list)]
     threads = max(1, _svd_thread_count() // njobs)
 
     return Parallel(n_jobs=njobs, backend='loky')(
-        delayed(_run_with_blas_limit)(func, threads, item) for item in items)
+        delayed(_run_with_blas_limit)(func, threads, item, kwargs)
+        for item, kwargs in zip(items, kwargs_list))
