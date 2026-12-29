@@ -86,6 +86,55 @@ class ManifInterpReducer(RomDimensionalityReducer):
                               alg=None,
                               compute_calibration=False,
                               aligned_high_accuracy=False):
+        """Set the basis of an unseen parameter, and the weights and calibrations of the local bases.
+
+        The basis is interpolated on the Grassmann manifold, in the tangent space at the
+        reference basis chosen in ``train`` (or it is given by ``preComputed_basis``). It is stored
+        in ``self.pod.modes``, and used from then on by ``encode`` and ``decode``.
+
+        The Grassmann distances d_i from this basis to the local bases give the normalized
+        inverse-distance weights ``d_i**(-m) / sum_j(d_j**(-m))``, stored in ``self.weights``
+        (``m`` is given to the constructor).
+
+        Parameters
+        ----------
+        new_mu : numpy.ndarray, of size (k, 1), or None
+            The unseen parameter point, k being the number of parameters. If there are more
+            columns, only the first one is used. Ignored, and can be None, if
+            ``preComputed_basis`` is given.
+        bases_list : list of PodReducer
+            The p local bases the distances are measured to: those given to ``train``, and
+            possibly others added since. Required, despite its default value.
+        preComputed_basis : numpy.ndarray, of size (n, r), or None, optional
+            Basis to use instead of the interpolated one, with orthonormal columns. It is
+            stored without being copied.
+            Default : None
+        njobs : int, optional
+            Worker processes for the small decompositions (see ``utils.riemannian.minDistBase``).
+            Default : 1
+        alg : str or None, optional
+            Algorithm of the small decompositions, "svd" or "snap". None gives "snap".
+            Default : None
+        compute_calibration : bool, optional
+            If True, the calibrations are computed with the distances.
+            Default : False
+        aligned_high_accuracy : bool, optional
+            If True, the small principal angles are computed accurately (see
+            ``utils.riemannian.angles``). It is slower. It matters when the new basis nearly
+            matches a local one, for example at a training parameter (see Notes).
+            Default : False
+
+        Returns
+        -------
+        calibs : list of numpy.ndarray, each of size (r, r), or of None
+            For each local basis U_i, the orthogonal matrix Q_i that best aligns it with the new
+            basis U: ``Q_i @ a`` are the coordinates in U of the local coordinates ``a``. A list
+            of None if ``compute_calibration`` is False.
+
+        Notes
+        -----
+        Predicted bases that have a near-zero distance to the local bases can results in NaN weights.
+        """
         if preComputed_basis is not None:
             U_pred = preComputed_basis
         else:

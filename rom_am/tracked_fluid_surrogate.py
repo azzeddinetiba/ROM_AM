@@ -12,7 +12,6 @@ import pickle
 import copy
 from scipy.spatial import KDTree
 from sklearn.preprocessing import MinMaxScaler
-from rom_am.pod import POD
 from rom_am import _parallel
 from rom_am.utils.riemannian import rank1_update, angles, _calibration_decomposition, _warn_snap_fallback
 from rom_am.utils.linalg import determine_pod_alg_square_matrices
@@ -31,6 +30,127 @@ def _product_calibration(product, alg):
 
 
 class TrackedFluidSurrog:
+    """Parametric surrogate that can learn online from online data.
+
+    It predicts the fluid load from the displacement and the previous load, in reduced
+    coordinates. Offline, ``train`` builds one POD basis and one regressor per parameter
+    point. At an unseen parameter, the load basis is interpolated on the Grassmann manifold
+    (see ``ManifInterpReducer``), and the predictions of the local regressors,
+    rotated to this basis by their calibrations, are averaged with inverse-distance weights.
+
+    Online, each ``augmentData`` call adds a snapshot, which can trigger:
+
+    - a retraining: a new regressor is fitted on the online snapshots. Its prediction is
+      blended with that of the local regressors, as
+      ``(1 - omega0) * local + omega0 * new``.
+    - a basis update (``updateBasis=True``): the current basis and the new regressor join the
+      local ones, and the basis tracked from the online loads becomes the current one.
+
+    Parameters
+    ----------
+    maxLen : int, optional
+        Maximum number of online snapshots kept for the retrainings; the oldest are dropped.
+        Default : 6900
+    reTrainThres : int, optional
+        A retraining occurs when more than ``reTrainThres`` snapshots were added since the last
+        retraining or basis update. With ``updateBasis``, it must not exceed ``updateThres``
+        (see Notes).
+        Default : 240
+    parametric : bool, optional
+        --
+        Default : False
+    updateBasis : bool, optional
+        If True, a copy of the load basis is updated with each new load snapshot, and
+        periodically replaces the current basis.
+        Default : False
+    updateThres : int, optional
+        With ``updateBasis``, a basis update occurs when more than ``updateThres`` snapshots
+        were added since the last one.
+        Default : 300
+    updateOmega : bool, optional
+        If True, each retraining brings ``omega0`` closer to 1, by 30% of the remaining gap.
+        It starts at 0.5, and returns to it at each basis update. No effect with
+        ``automatic_weight``, which overrides it.
+        Default : False
+    njobs_online : int, optional
+        Worker processes for the distances and calibrations. Values other than 1 issue a
+        RuntimeWarning, as they are often slower. Ignored on free-threaded Python.
+        Default : 1
+    alg_square_matrices : str or None, optional
+        Algorithm decomposing the small products of bases (distances and calibrations), "svd"
+        or "snap". None gives "snap".
+        Default : None
+    m : int or float, optional
+        Exponent of the inverse-distance weights ``d_i**(-m)`` of the local bases: the larger,
+        the more the closest basis dominates.
+        Default : 2
+    update_omega_with_basis : bool, optional
+        --
+        Default : False
+    automatic_weight : bool, optional
+        If True, ``omega0`` is set at each retraining and basis update from the ratio x of the
+        number of online snapshots kept to the smallest number of training snapshots per
+        parameter: ``omega0 = tanh(5 * x / eps_for_automatic_weight)``. While x < 0.5, the bases
+        added online also get a zero weight.
+        Default : False
+    automatic_weight_at_retrain : bool, optional
+        --
+        Default : False
+    eps_for_automatic_weight : float, optional
+        With ``automatic_weight``, the larger it is, the more slowly ``omega0`` grows with the
+        online data.
+        Default : 2.
+    output_folder : str or None, optional
+        Folder for the retraining and basis update instants and timings (.npy files), relative
+        to the working directory. It is created if needed. None gives "coSimData".
+        Default : None
+    aligned_high_accuracy : bool, optional
+        If True, the small principal angles between bases are computed accurately (see
+        ``utils.riemannian.angles``), for the weights of the local bases and for
+        ``recursive_angles``. It is slower. Useful when the current basis nearly matches a local
+        one, for example at a training parameter: the weights can otherwise be NaN.
+        Default : False
+
+    Attributes
+    ----------
+    trainIn, trainOut : collections.deque
+        Reduced inputs and outputs of the online snapshots, the most recent first.
+    reducLoad : ManifInterpReducer
+        Reducer of the load, with the current basis and the weights of the local bases.
+    reducLoadLocals : list
+        Reducers of the local bases: one per training parameter, then one per basis update.
+    regressor : list
+        The regressor of each local basis.
+    new_regressor : object or None
+        Regressor fitted by the last retraining, None before it and after a basis update.
+    omega0 : float
+        Weight of ``new_regressor`` in the predictions, in [0, 1].
+    calibrationQs : list of numpy.ndarray
+        Matrices rotating the coordinates in each local basis to the current one.
+    sendSignalBasis : numpy.ndarray or None
+        After an ``augmentData`` call that updated the basis, the matrix rotating the
+        coordinates in the previous basis to the new one. None after the other calls.
+    recursive_angles : list of numpy.ndarray
+        Principal angles between the tracked basis before and after each snapshot, filled if
+        ``augmentData`` is called with ``computeAngle=True`` and ``updateBasis`` is True.
+    retrain_times, update_instants : list
+        Instants (``current_t`` of ``augmentData``) of the retrainings and basis updates.
+
+    Notes
+    -----
+    We always assume ``reTrainThres <= updateThres``. If no retraining occurred
+    since the last basis update the next ``predict`` call fails.
+
+    Examples
+    --------
+    With p parameter points, the data are lists of p matrices, and ``params`` is of size (k, p):
+
+    >>> surrog = TrackedFluidSurrog(updateBasis=True)
+    >>> surrog.train(disp, prev_load, load, params=params, rank_pres=10,
+    ...              multiple_param_regressor=True)
+    >>> prediction = surrog.predict(new_disp, new_prev_load, params=new_param)
+    >>> surrog.augmentData(new_disp, new_prev_load, new_load, current_t=t)
+    """
 
     def __init__(self, maxLen=6900, reTrainThres=240, parametric=False, updateBasis=False, updateThres=300,
                  updateOmega=False, njobs_online=1, alg_square_matrices=None, m=2, update_omega_with_basis=False,
