@@ -13,6 +13,8 @@ from helpers import _make_synthetic_data
 from rom_am._deprecated_names import _translate
 from rom_am.dyn_surrogate import DynSurrogate
 from rom_am.fluid_surrogate import FluidSurrog
+from rom_am.solid_rom import solid_ROM
+from rom_am.static_surrogate import StaticSurrogate
 from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
 from rom_am.tracked_param_dyn_surrogate import TrackedParamDynSurrogate
 
@@ -98,6 +100,38 @@ def _run_tracked(cls, old):
     return model, preds
 
 
+def _run_static(cls, old, norm="minmax"):
+    """Predictions, then whole fields from the stored inputs and outputs."""
+    outputs, _, inputs, _ = _data(stacked=True)
+    model = cls()
+    common = dict(regression_model="RBF", norm_regr=[True, True], norm=[norm, norm], to_copy=[False, False],
+                  map_used=np.array([0, 4, 7]))
+    if old:
+        model.train(pres_data=inputs, disp_data=outputs, previous_disp_data=None, rank_pres=2, rank_disp=3,
+                    forcesReduc_model="POD", dispReduc_model="POD", trained_forcesReduc=False,
+                    trained_dispReduc=False, **common)
+    else:
+        model.train(input_data=inputs, output_data=outputs, previous_output_data=None, rank_input=2, rank_output=3,
+                    inputReduc_model="POD", outputReduc_model="POD", trained_inputReduc=False,
+                    trained_outputReduc=False, **common)
+    u = _data(stacked=True)[2][:, :5]
+    if old:
+        model.reduce_load(new_load=u)
+        pred = model.pred(new_pres=u, previous_disp=None)
+        model.store_last_result()
+        results = pred, model.return_big_disps(), model.return_big_strains()
+    else:
+        model.reduce_input(new_input=u)
+        pred = model.predict(new_input=u, previous_output=None)
+        model.store_last_result()
+        results = pred, model.return_big_outputs(), model.predict_stored_inputs()
+    return model, np.vstack(results)
+
+
+def _predict_static(model):
+    return model.predict(_data(stacked=True)[2][:, :5])
+
+
 # old class, new class, scenario, prediction, old attributes set by the scenario
 CASES = [
     pytest.param(FluidSurrog, DynSurrogate, _run_global, _predict,
@@ -105,6 +139,10 @@ CASES = [
     pytest.param(TrackedFluidSurrog, TrackedParamDynSurrogate, _run_tracked, _predict,
                  ["reducLoad", "reducLoadLocals", "reducDisp", "reducedLoadData", "reducedPrevLoadData",
                   "reducedDispData", "_load_latent_dim", "_disp_latent_dim"], id="TrackedFluidSurrog"),
+    pytest.param(solid_ROM, StaticSurrogate, _run_static, _predict_static,
+                 ["forcesReduc", "dispReduc_model", "stored_load_coeffs", "stored_disp_coeffs", "current_disp_coeff",
+                  "predLoadCoeffs", "predDispCoeffs", "pres_coeff_max", "pres_coeff_min", "pres_coeff_max_min",
+                  "disp_coeff_max", "disp_coeff_min", "disp_coeff_max_min"], id="solid_ROM"),
 ]
 old_new = pytest.mark.parametrize("old_cls, new_cls, run, predict, attributes", CASES)
 
@@ -187,3 +225,18 @@ def test_overridden_update_load_basis_is_called():
     assert [t for t, _ in calls] == model.update_instants
     assert len(calls) == 2
     assert not any(unchanged for _, unchanged in calls)
+
+
+@pytest.mark.parametrize("norm, attributes", [("l2", ["mean", "nrm"]), ("std", ["mean", "std"]), ("max", ["max"])])
+def test_old_normalization_attributes(norm, attributes):
+    model, _ = _run_static(solid_ROM, old=True, norm=norm)
+    for name in attributes:
+        assert getattr(model, f"pres_coeff_{name}") is getattr(model, f"input_coeff_{name}")
+        assert getattr(model, f"disp_coeff_{name}") is getattr(model, f"output_coeff_{name}")
+
+
+def test_rank_names_depend_on_the_class():
+    dynamical, _ = _run_global(FluidSurrog, old=True)     # rank_pres=3, rank_disp=2
+    static, _ = _run_static(solid_ROM, old=True)          # rank_pres=2, rank_disp=3
+    assert (dynamical.reducState.latent_dim, dynamical.reducControl.latent_dim) == (3, 2)
+    assert (static.inputReduc.latent_dim, static.outputReduc_model.latent_dim) == (2, 3)
