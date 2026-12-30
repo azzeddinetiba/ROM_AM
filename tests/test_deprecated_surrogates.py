@@ -13,6 +13,8 @@ from helpers import _make_synthetic_data
 from rom_am._deprecated_names import _translate
 from rom_am.dyn_surrogate import DynSurrogate
 from rom_am.fluid_surrogate import FluidSurrog
+from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
+from rom_am.tracked_param_dyn_surrogate import TrackedParamDynSurrogate
 
 pytestmark = pytest.mark.filterwarnings("ignore:.*December 2027:FutureWarning")
 
@@ -57,15 +59,52 @@ def _run_global(cls, old):
     return model, np.hstack(preds)
 
 
-def _predict_global(model):
+def _predict(model):
     _, prev_states, controls, _ = _data(stacked=True)
     return model.predict(controls[:, :5], prev_states[:, :5])
 
 
+_NEW_PARAM = np.array([[0.75]])
+
+
+def _run_tracked(cls, old):
+    """60 online snapshots, with retrainings and two basis updates."""
+    states, prev_states, controls, params = _data(stacked=False)
+    model = cls(maxLen=500, reTrainThres=10, updateBasis=True, updateThres=25, updateOmega=True)
+    common = dict(params=params, multiple_param_regressor=True, cleanup=False, **_REGRESSION)
+    if old:
+        model.train(dispData=controls, fluidPrevData=prev_states, fluidData=states,
+                    rank_pres=3, rank_disp=2, solidReduc=None, **common)
+    else:
+        model.train(controlData=controls, prevStateData=prev_states, stateData=states,
+                    rank_state=3, rank_control=2, controlReduc=None, **common)
+    states, prev_states, controls, _ = _data(stacked=True)
+    preds = []
+    for i in range(60):
+        x, x_prev, u = states[:, [i]], prev_states[:, [i]], controls[:, [i]]
+        # stepsize: the default step is undefined for snapshots far from the basis, as here
+        online = dict(params=_NEW_PARAM, stepsize="complete", current_t=i)
+        if old:
+            preds.append(model.predict(newDisp=u, newPrevLoad=x_prev, solidReduc=None, params=_NEW_PARAM,
+                                       takes_low_dimensional_disp=False))
+            model.augmentData(newdispData=u, newfluidPrevData=x_prev, newfluidData=x, solidReduc=None, **online)
+        else:
+            preds.append(model.predict(newControl=u, newPrevState=x_prev, controlReduc=None, params=_NEW_PARAM,
+                                       takes_low_dimensional_control=False))
+            model.augmentData(newControlData=u, newPrevStateData=x_prev, newStateData=x, controlReduc=None, **online)
+    preds = np.hstack(preds)
+    assert len(model.update_instants) == 2
+    assert np.isfinite(preds).all()
+    return model, preds
+
+
 # old class, new class, scenario, prediction, old attributes set by the scenario
 CASES = [
-    pytest.param(FluidSurrog, DynSurrogate, _run_global, _predict_global,
+    pytest.param(FluidSurrog, DynSurrogate, _run_global, _predict,
                  ["reducLoad", "reducDisp", "_load_latent_dim", "_disp_latent_dim"], id="FluidSurrog"),
+    pytest.param(TrackedFluidSurrog, TrackedParamDynSurrogate, _run_tracked, _predict,
+                 ["reducLoad", "reducLoadLocals", "reducDisp", "reducedLoadData", "reducedPrevLoadData",
+                  "reducedDispData", "_load_latent_dim", "_disp_latent_dim"], id="TrackedFluidSurrog"),
 ]
 old_new = pytest.mark.parametrize("old_cls, new_cls, run, predict, attributes", CASES)
 
@@ -133,3 +172,18 @@ def test_converted_model_saves_without_warning(old_cls, new_cls, run, predict, a
 def test_old_and_new_names_together_raise():
     with pytest.raises(TypeError, match="solidReduc.*controlReduc"):
         _translate({"solidReduc": None, "controlReduc": None}, FluidSurrog._renamed_arguments)
+
+
+def test_overridden_update_load_basis_is_called():
+    calls = []
+
+    class Custom(TrackedFluidSurrog):
+        def _updateLoadBasis(self, solidReduc, current_t=-1):
+            old = self.reducLoad.pod.modes.copy()
+            super()._updateLoadBasis(solidReduc, current_t)
+            calls.append((current_t, np.array_equal(old, self.reducLoad.pod.modes)))
+
+    model, _ = _run_tracked(Custom, old=True)
+    assert [t for t, _ in calls] == model.update_instants
+    assert len(calls) == 2
+    assert not any(unchanged for _, unchanged in calls)

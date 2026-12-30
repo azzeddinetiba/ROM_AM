@@ -228,12 +228,12 @@ assert pod.jax is None and not pod._use_jax()
 model = pod.POD()
 model.decompose(pod.np.eye(3))
 pod.np.testing.assert_allclose(model.reconstruct(), pod.np.eye(3))
-from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
+from rom_am.tracked_param_dyn_surrogate import TrackedParamDynSurrogate
 from rom_am._parallel import _batched_svd_calibrations
 assert _batched_svd_calibrations is None
-surrog = TrackedFluidSurrog.__new__(TrackedFluidSurrog)
-surrog.reducLoad = SimpleNamespace(pod=SimpleNamespace(modes=pod.np.eye(3)))
-surrog.reducLoadLocals = [surrog.reducLoad]
+surrog = TrackedParamDynSurrogate.__new__(TrackedParamDynSurrogate)
+surrog.reducState = SimpleNamespace(pod=SimpleNamespace(modes=pod.np.eye(3)))
+surrog.reducStateLocals = [surrog.reducState]
 surrog._compute_calibrations(alg="svd")
 pod.np.testing.assert_allclose(surrog.stacked_calib, [pod.np.eye(3)])
 """
