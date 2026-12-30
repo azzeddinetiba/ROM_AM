@@ -1,0 +1,135 @@
+"""
+Tests for the old surrogate names, kept until December 2027.
+To be deleted with rom_am/_deprecated_names.py and the old modules.
+"""
+
+import pickle
+import warnings
+import numpy as np
+import pytest
+from numpy.testing import assert_array_equal
+from helpers import _make_synthetic_data
+
+from rom_am._deprecated_names import _translate
+from rom_am.dyn_surrogate import DynSurrogate
+from rom_am.fluid_surrogate import FluidSurrog
+
+pytestmark = pytest.mark.filterwarnings("ignore:.*December 2027:FutureWarning")
+
+
+@pytest.fixture(autouse=True)
+def _in_tmp_path(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+
+# ── the same scenario with the old and the new names ─────────────────────────
+
+_REGRESSION = dict(kernel="polyC", degree=1, smoothing=1e-2)
+
+
+def _data(stacked):
+    # train() normalizes its inputs in place: the data is built again for each use
+    states, prev_states, controls, params = _make_synthetic_data(seed=300)
+    if stacked:
+        states, prev_states, controls = map(np.hstack, (states, prev_states, controls))
+    return states, prev_states, controls, params
+
+
+def _run_global(cls, old):
+    states, prev_states, controls, _ = _data(stacked=True)
+    model = cls(reTrainThres=10)
+    if old:
+        model.train(dispData=controls, fluidPrevData=prev_states, fluidData=states,
+                    rank_pres=3, rank_disp=2, solidReduc=None, precomputedReducLoad=None, **_REGRESSION)
+    else:
+        model.train(controlData=controls, prevStateData=prev_states, stateData=states,
+                    rank_state=3, rank_control=2, controlReduc=None, precomputedReducState=None, **_REGRESSION)
+    states, prev_states, controls, _ = _data(stacked=True)
+    preds = []
+    for i in range(15):
+        x, x_prev, u = states[:, [i]], prev_states[:, [i]], controls[:, [i]]
+        if old:
+            preds.append(model.predict(newDisp=u, newPrevLoad=x_prev, solidReduc=None))
+            model.augmentData(newdispData=u, newfluidPrevData=x_prev, newfluidData=x, solidReduc=None)
+        else:
+            preds.append(model.predict(newControl=u, newPrevState=x_prev, controlReduc=None))
+            model.augmentData(newControlData=u, newPrevStateData=x_prev, newStateData=x, controlReduc=None)
+    return model, np.hstack(preds)
+
+
+def _predict_global(model):
+    _, prev_states, controls, _ = _data(stacked=True)
+    return model.predict(controls[:, :5], prev_states[:, :5])
+
+
+# old class, new class, scenario, prediction, old attributes set by the scenario
+CASES = [
+    pytest.param(FluidSurrog, DynSurrogate, _run_global, _predict_global,
+                 ["reducLoad", "reducDisp", "_load_latent_dim", "_disp_latent_dim"], id="FluidSurrog"),
+]
+old_new = pytest.mark.parametrize("old_cls, new_cls, run, predict, attributes", CASES)
+
+
+# ── tests ─────────────────────────────────────────────────────────────────────
+
+@old_new
+def test_warns_once_at_construction(old_cls, new_cls, run, predict, attributes):
+    with pytest.warns(FutureWarning, match=rf"{new_cls.__name__}.*December 2027|December 2027.*{new_cls.__name__}") as record:
+        old_cls()
+    assert len(record) == 1
+    assert record[0].filename == __file__
+
+
+@old_new
+def test_old_keywords_match_new_class(old_cls, new_cls, run, predict, attributes):
+    assert_array_equal(run(old_cls, old=True)[1], run(new_cls, old=False)[1])
+
+
+@old_new
+def test_old_attributes_read_and_write(old_cls, new_cls, run, predict, attributes):
+    model, _ = run(old_cls, old=True)
+    for name in attributes:
+        new_name = old_cls._renamed_attributes[name]
+        assert getattr(model, name) is getattr(model, new_name)
+        replacement = object()
+        setattr(model, name, replacement)
+        assert getattr(model, new_name) is replacement
+
+
+@old_new
+def test_missing_old_attribute(old_cls, new_cls, run, predict, attributes):
+    assert not hasattr(old_cls(), attributes[0])   # not trained yet
+
+
+@old_new
+def test_old_pickle_loads(old_cls, new_cls, run, predict, attributes):
+    model, _ = run(old_cls, old=True)
+    expected = predict(model)
+    old_names = {new: old for old, new in old_cls._renamed_attributes.items()}
+    old_state = {old_names.get(name, name): value for name, value in vars(model).items()}
+    assert attributes[0] in old_state
+
+    loaded = old_cls.__new__(old_cls)
+    with pytest.warns(FutureWarning, match="__class__"):
+        loaded.__setstate__(old_state)
+    assert not set(vars(loaded)) & set(old_cls._renamed_attributes)
+    assert_array_equal(predict(loaded), expected)
+
+
+@old_new
+def test_converted_model_saves_without_warning(old_cls, new_cls, run, predict, attributes):
+    model, _ = run(old_cls, old=True)
+    expected = predict(model)
+    model.__class__ = new_cls
+    model.save("model")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", FutureWarning)
+        with open("model.pkl", "rb") as f:
+            loaded = pickle.load(f)
+    assert type(loaded) is new_cls
+    assert_array_equal(predict(loaded), expected)
+
+
+def test_old_and_new_names_together_raise():
+    with pytest.raises(TypeError, match="solidReduc.*controlReduc"):
+        _translate({"solidReduc": None, "controlReduc": None}, FluidSurrog._renamed_arguments)
