@@ -19,7 +19,7 @@ class PolynomialLassoRegressor(RomRegressor):
         self.norm = norm_regr
         self.updated_regr_model = None
 
-    def train(self, input_data, output_data, weights):
+    def train(self, input_data, output_data, weights=None):
         super().train(input_data, output_data)
 
         if self.norm is None:
