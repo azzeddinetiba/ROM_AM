@@ -1,7 +1,7 @@
 """Timing benchmarks for the SVD-heavy parts of ROM_AM, run with airspeed velocity (asv).
 
 asv runs this suite against older commits too, so only use APIs that already
-exist on ``main`` (``POD.decompose`` and ``TrackedFluidSurrog._compute_calibrations``).
+exist on ``main`` (``POD.decompose`` and ``TrackedParamDynSurrogate._compute_calibrations``).
 
     asv run main^..HEAD          # time every commit of the current branch
     asv continuous main HEAD     # compare two commits, flag regressions
@@ -59,7 +59,7 @@ class TimePODDecomposeTruncated:
 
 
 class TimeTrackedCalibrations:
-    """``TrackedFluidSurrog._compute_calibrations``: one small SVD per local basis."""
+    """``TrackedParamDynSurrogate._compute_calibrations``: one small SVD per local basis."""
 
     params = ([20, 100], [10, 50])
     param_names = ["rank", "n_locals"]
@@ -67,7 +67,12 @@ class TimeTrackedCalibrations:
 
     def setup(self, rank, n_locals):
         from types import SimpleNamespace
-        from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog
+        try:
+            from rom_am.tracked_param_dyn_surrogate import TrackedParamDynSurrogate as Surrogate
+            state_reducer, local_reducers = "reducState", "reducStateLocals"
+        except ImportError:  # commits before the rename
+            from rom_am.tracked_fluid_surrogate import TrackedFluidSurrog as Surrogate
+            state_reducer, local_reducers = "reducLoad", "reducLoadLocals"
 
         n_dofs = 5_000
         rng = np.random.default_rng(0)
@@ -77,9 +82,9 @@ class TimeTrackedCalibrations:
                 modes=np.linalg.qr(rng.standard_normal((n_dofs, rank)))[0]))
 
         # Bypass training: the calibration only needs the global and local bases.
-        self.surrog = TrackedFluidSurrog.__new__(TrackedFluidSurrog)
-        self.surrog.reducLoad = basis()
-        self.surrog.reducLoadLocals = [basis() for _ in range(n_locals)]
+        self.surrog = Surrogate.__new__(Surrogate)
+        setattr(self.surrog, state_reducer, basis())
+        setattr(self.surrog, local_reducers, [basis() for _ in range(n_locals)])
         self.surrog._compute_calibrations(njobs=1, alg=None)
 
     def time_compute_calibrations(self, rank, n_locals):
