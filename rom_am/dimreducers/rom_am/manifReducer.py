@@ -1,3 +1,4 @@
+from __future__ import annotations
 import numpy as np
 from rom_am.pod import POD
 from rom_am.rom import ROM
