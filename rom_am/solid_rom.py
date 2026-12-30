@@ -41,13 +41,13 @@ class solid_ROM(_DeprecatedNames, StaticSurrogate):
         return super().train(*args, **_translate(kwargs, self._renamed_arguments))
 
     def pred(self, *args, **kwargs):
-        return self.predict(*args, **_translate(kwargs, self._renamed_arguments))
+        return super().predict(*args, **_translate(kwargs, self._renamed_arguments))
 
     def reduce_load(self, *args, **kwargs):
-        return self.reduce_input(*args, **_translate(kwargs, self._renamed_arguments))
+        return super().reduce_input(*args, **_translate(kwargs, self._renamed_arguments))
 
     def return_big_disps(self):
-        return self.return_big_outputs()
+        return super().return_big_outputs()
 
     def return_big_strains(self):
-        return self.predict_stored_inputs()
+        return super().predict_stored_inputs()

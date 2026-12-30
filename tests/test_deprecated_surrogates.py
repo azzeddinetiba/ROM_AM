@@ -240,3 +240,34 @@ def test_rank_names_depend_on_the_class():
     static, _ = _run_static(solid_ROM, old=True)          # rank_pres=2, rank_disp=3
     assert (dynamical.reducState.latent_dim, dynamical.reducControl.latent_dim) == (3, 2)
     assert (static.inputReduc.latent_dim, static.outputReduc_model.latent_dim) == (2, 3)
+
+
+def test_tracked_pickle_without_recent_attributes():
+    # Models saved by v0.3.x after their training: some attributes did not exist yet
+    states, prev_states, controls, params = _data(stacked=False)
+    model = TrackedFluidSurrog(maxLen=500, reTrainThres=10, updateBasis=True, updateThres=25)
+    model.train(controls, prev_states, states, params=params, rank_pres=3, rank_disp=2,
+                multiple_param_regressor=True, **_REGRESSION)
+    old_state = dict(vars(model))
+    del old_state["aligned_high_accuracy"], old_state["rank_one_update_times"]
+
+    loaded = TrackedFluidSurrog.__new__(TrackedFluidSurrog)
+    loaded.__setstate__(old_state)
+    loaded.__class__ = TrackedParamDynSurrogate
+    states, prev_states, controls, _ = _data(stacked=True)
+    for i in range(30):
+        x, x_prev, u = states[:, [i]], prev_states[:, [i]], controls[:, [i]]
+        assert np.isfinite(loaded.predict(u, x_prev, params=_NEW_PARAM)).all()
+        loaded.augmentData(u, x_prev, x, params=_NEW_PARAM, stepsize="complete", computeAngle=True)
+    assert len(loaded.update_instants) == 1
+
+
+def test_subclass_defining_the_new_method_from_the_old_one():
+    class Custom(solid_ROM):
+        def predict(self, x):
+            return self.pred(x)
+
+    model, _ = _run_static(solid_ROM, old=True)
+    expected = _predict_static(model)
+    model.__class__ = Custom
+    assert_array_equal(_predict_static(model), expected)

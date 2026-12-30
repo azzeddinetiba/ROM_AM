@@ -11,6 +11,12 @@ class TrackedFluidSurrog(_DeprecatedNames, TrackedParamDynSurrogate):
     _renamed_arguments = _RENAMED_ARGUMENTS
     _renamed_attributes = _RENAMED_ATTRIBUTES
 
+    def __setstate__(self, state):
+        super().__setstate__(state)
+        # Attributes that the models saved by v0.3.x may not have
+        self.__dict__.setdefault("aligned_high_accuracy", False)
+        self.__dict__.setdefault("rank_one_update_times", [])
+
     def train(self, *args, **kwargs):
         return super().train(*args, **_translate(kwargs, self._renamed_arguments))
 
