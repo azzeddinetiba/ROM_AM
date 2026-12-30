@@ -14,7 +14,7 @@ class PolynomialRegressor(RomRegressor):
         self.poly_degree = poly_degree
         self.norm = norm
 
-    def train(self, input_data, output_data, weights):
+    def train(self, input_data, output_data, weights=None):
         super().train(input_data, output_data)
         if self.norm is None:
             scale = None

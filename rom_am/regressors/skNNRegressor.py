@@ -13,7 +13,7 @@ class SKNNRegressor(RomRegressor):
         self.hidden_layers = hidden_layers
         self.norm = norm
 
-    def train(self, input_data, output_data, weights):
+    def train(self, input_data, output_data, weights=None):
         super().train(input_data, output_data)
         if self.norm is None:
             scale = None
