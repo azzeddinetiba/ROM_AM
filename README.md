@@ -58,3 +58,59 @@ git clone --depth 1 https://github.com/azzeddinetiba/ROM_AM.git
 ![](References/Piezo/fom_dmd_veloc_x.gif)
 
 ![](References/Piezo/fom_dmd_accel.gif)
+
+## Renamed surrogates
+
+The surrogates written for fluid-structure interaction now have general names:
+
+| Old class | New class |
+|---|---|
+| `rom_am.fluid_surrogate.FluidSurrog` | `rom_am.dyn_surrogate.DynSurrogate` |
+| `rom_am.tracked_fluid_surrogate.TrackedFluidSurrog` | `rom_am.tracked_param_dyn_surrogate.TrackedParamDynSurrogate` |
+| `rom_am.solid_rom.solid_ROM` | `rom_am.static_surrogate.StaticSurrogate` |
+
+The old classes still work with their old names, and issue a `FutureWarning`. **They will be removed after December 2027.** The new classes only accept the new names.
+
+In `DynSurrogate` and `TrackedParamDynSurrogate`:
+
+| | Old names | New names |
+|---|---|---|
+| `train` | `dispData`, `fluidPrevData`, `fluidData` | `controlData`, `prevStateData`, `stateData` |
+| `train` | `rank_pres`, `rank_disp` | `rank_state`, `rank_control` |
+| `train` | `precomputedReducLoad` | `precomputedReducState` |
+| `augmentData` | `newdispData`, `newfluidPrevData`, `newfluidData` | `newControlData`, `newPrevStateData`, `newStateData` |
+| `predict` | `newDisp`, `newPrevLoad` | `newControl`, `newPrevState` |
+| `predict` | `takes_low_dimensional_disp` | `takes_low_dimensional_control` |
+| all three | `solidReduc` | `controlReduc` |
+| attributes | `reducLoad`, `reducLoadLocals`, `reducDisp` | `reducState`, `reducStateLocals`, `reducControl` |
+| attributes | `reducedLoadData`, `reducedPrevLoadData`, `reducedDispData` | `reducedStateData`, `reducedPrevStateData`, `reducedControlData` |
+
+In `StaticSurrogate`:
+
+| | Old names | New names |
+|---|---|---|
+| `train` | `pres_data`, `disp_data`, `previous_disp_data` | `input_data`, `output_data`, `previous_output_data` |
+| `train` | `rank_pres`, `rank_disp` | `rank_input`, `rank_output` |
+| `train` | `forcesReduc_model`, `dispReduc_model` | `inputReduc_model`, `outputReduc_model` |
+| `train` | `trained_forcesReduc`, `trained_dispReduc` | `trained_inputReduc`, `trained_outputReduc` |
+| methods | `pred(new_pres, previous_disp)` | `predict(new_input, previous_output)` |
+| methods | `reduce_load(new_load)` | `reduce_input(new_input)` |
+| methods | `return_big_disps`, `return_big_strains` | `return_big_outputs`, `predict_stored_inputs` |
+| attributes | `forcesReduc`, `dispReduc_model` | `inputReduc`, `outputReduc_model` |
+| attributes | `stored_load_coeffs`, `stored_disp_coeffs`, `current_disp_coeff` | `stored_input_coeffs`, `stored_output_coeffs`, `current_output_coeff` |
+| attributes | `predLoadCoeffs`, `predDispCoeffs` | `predInputCoeffs`, `predOutputCoeffs` |
+| attributes | `pres_coeff_*`, `disp_coeff_*` | `input_coeff_*`, `output_coeff_*` |
+
+The order of the arguments did not change.
+
+**Saved models:** the pickles of the old classes will stop loading when these are removed. To keep one, load it, give it its new class, and save it again:
+
+```python
+import pickle
+from rom_am.dyn_surrogate import DynSurrogate
+
+with open("model.pkl", "rb") as f:
+    model = pickle.load(f)
+model.__class__ = DynSurrogate
+model.save("model_v0.4.0")
+```
