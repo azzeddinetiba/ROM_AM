@@ -209,6 +209,13 @@ class ROM:
                 pass
         except AttributeError:
             pass
+        if (
+            self.normalize_
+            and self.normalization in ("minmax", "norm", "max")
+            and "x_input" in kwargs
+            and kwargs["x_input"] is not None
+        ):
+            kwargs["x_input"] = self.normalize(kwargs["x_input"])
         t0 = time.time()
         res = self.model.predict(t=t, t1=t1, rank=rank, *args, **kwargs)
         t1 = time.time()
@@ -265,13 +272,21 @@ class ROM:
         """normalization of the input snapshots
 
         """
+        rect_y = self.Y is not None and self.Y.shape[0] != self.nx
         if self.normalization == "minmax":
-            if self.Y is None:
+            if self.Y is None or rect_y:
                 self.snap_max = np.max(snaps, axis=1)
                 self.snap_min = np.min(snaps, axis=1)
                 self.max_min = ((self.snap_max - self.snap_min)[:, np.newaxis])
                 self.max_min = np.where(np.isclose(
                     self.max_min, 0, atol=1e-12), 1, self.max_min)
+                if rect_y:
+                    self.snap_max_Y = np.max(self.Y, axis=1)
+                    self.snap_min_Y = np.min(self.Y, axis=1)
+                    self.max_min_Y = ((self.snap_max_Y - self.snap_min_Y)[:, np.newaxis])
+                    self.max_min_Y = np.where(np.isclose(
+                        self.max_min_Y, 0, atol=1e-12), 1, self.max_min_Y)
+                    self.Y = (self.Y - self.snap_min_Y[:, np.newaxis]) / self.max_min_Y
             else:
                 self.snap_max = np.max(
                     np.hstack((snaps, self.Y[:, -1].reshape((-1, 1)))), axis=1)
@@ -292,12 +307,19 @@ class ROM:
                 self.snapshots = (
                     self.snapshots - self.snap_min[:, np.newaxis]) / self.max_min
         if self.normalization == "max":
-            if self.Y is None:
+            if self.Y is None or rect_y:
                 self.snap_max = np.max(np.abs(snaps), axis=1)[:, np.newaxis]
                 self.zeroIds = np.argwhere(np.isclose(
-                    self.snap_max, 0, atol=1e-12)).ravel()
+                    self.snap_max.ravel(), 0, atol=1e-12)).ravel()
                 self.snap_max = np.where(np.isclose(
                     self.snap_max, 0, atol=1e-12), 1, self.snap_max)
+                if rect_y:
+                    self.snap_max_Y = np.max(np.abs(self.Y), axis=1)[:, np.newaxis]
+                    self.zeroIds_Y = np.argwhere(np.isclose(
+                        self.snap_max_Y.ravel(), 0, atol=1e-12)).ravel()
+                    self.snap_max_Y = np.where(np.isclose(
+                        self.snap_max_Y, 0, atol=1e-12), 1, self.snap_max_Y)
+                    self.Y = self.Y / self.snap_max_Y
             else:
                 self.snap_max = np.max(
                     np.hstack((np.abs(snaps), (np.abs(self.Y[:, -1])).reshape((-1, 1)))), axis=1)[:, np.newaxis]
@@ -315,6 +337,15 @@ class ROM:
         elif self.normalization == "norm":
             if self.Y is None:
                 temp = snaps
+            elif rect_y:
+                temp = snaps if self.Y_input is None else np.vstack(
+                    (snaps, self.Y_input))
+                self.snap_norms_Y = np.linalg.norm(self.Y, axis=1)
+                self.zeroIds_Y = np.argwhere(np.isclose(
+                    self.snap_norms_Y, 0, atol=1e-12)).ravel()
+                self.snap_norms_Y = np.where(np.isclose(
+                    self.snap_norms_Y, 0, atol=1e-12), 1, self.snap_norms_Y)
+                self.Y = self.Y / self.snap_norms_Y[:, np.newaxis]
             elif self.Y_input is None:
                 temp = np.hstack(
                     (snaps, self.Y[:, -1].reshape((-1, 1))))
@@ -329,7 +360,8 @@ class ROM:
             if self.Y_input is not None:
                 self.Y_input = self.Y_input / \
                     self.snap_norms[self.nx::, np.newaxis]
-                self.Y = self.Y / self.snap_norms[:self.nx, np.newaxis]
+                if not rect_y:
+                    self.Y = self.Y / self.snap_norms[:self.nx, np.newaxis]
 
                 if self.to_copy:
                     self.snapshots = self.snapshots / \
@@ -338,7 +370,7 @@ class ROM:
                 if self.to_copy:
                     self.snapshots = self.snapshots / \
                         self.snap_norms[:, np.newaxis]
-                if self.Y is not None:
+                if self.Y is not None and not rect_y:
                     self.Y = self.Y / self.snap_norms[:, np.newaxis]
         elif self.normalization == "spec":
             assert self.norm_info is not None, "Values for specific normalization are not assigned through the \
@@ -369,8 +401,32 @@ class ROM:
         """
         try:
             if self.normalization == "minmax":
+                if hasattr(self, "max_min_Y"):
+                    return res * self.max_min_Y + self.snap_min_Y[:, np.newaxis]
                 return res * self.max_min + self.snap_min[:, np.newaxis]
+            elif self.normalization == "max":
+                if hasattr(self, "snap_max_Y"):
+                    if ids is None:
+                        res_ = res * self.snap_max_Y
+                        res_[self.zeroIds_Y] = 0.
+                    else:
+                        res_ = res * self.snap_max_Y[ids, :]
+                    return res_
+                if ids is None:
+                    res_ = res * self.snap_max
+                    if hasattr(self, "zeroIds"):
+                        res_[self.zeroIds] = 0.
+                else:
+                    res_ = res * self.snap_max[ids, :]
+                return res_
             elif self.normalization == "norm":
+                if hasattr(self, "snap_norms_Y"):
+                    if ids is None:
+                        res_ = res * self.snap_norms_Y[:, np.newaxis]
+                        res_[self.zeroIds_Y] = 0.
+                    else:
+                        res_ = res * self.snap_norms_Y[ids, np.newaxis]
+                    return res_
                 if self.Y_input is not None:
                     res_ = res * self.snap_norms[:self.nx, np.newaxis]
                     res_[self.zeroIds] = 0.
